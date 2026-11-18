@@ -30,9 +30,18 @@ function knownDiagnostic(code, capability, error = null) {
       return configuration("微信连接已过期。", "点击“连接微信”，重新扫码登录。", "wechat_login");
     case "WECHAT_CHANNEL_SILENT":
       // Reached the network but stopped hearing anything back, or never heard
-      // anything at all. The most common real cause is an expired login, which
-      // also happens to be the only thing the user can actually fix.
-      return configuration("微信连接没有生效。", "点击“连接微信”重新扫码；如果刚启动，请稍等一两分钟再重试。", "wechat_login");
+      // anything at all. This is NOT the same as an expired login: the account
+      // token is intact and the bridge may simply be completing its first poll
+      // after a restart (the heartbeat file still holds the previous run's
+      // timestamp until the new bridge reports in). Recommending a QR re-scan
+      // here sent a live-testing user to re-scan a session that was healthy.
+      // The genuine expiry case is WECHAT_SESSION_EXPIRED below, which keeps the
+      // re-scan advice. Here the right action is to let the reconnect finish.
+      return processDiagnostic(
+        "微信连接还没有确认成功。",
+        "艾迪会自动重连，请稍等片刻；如果几分钟后仍收不到消息，再打开诊断查看具体原因。账户登录状态正常，无需其他操作。",
+        "retry",
+      );
     case "WECHAT_CLIENT_NOT_RUNNING":
       return configuration("电脑版微信没有运行。", "请先启动电脑版微信，然后重新检查。", "retry");
     case "WECHAT_CLIENT_NOT_LOGGED_IN":

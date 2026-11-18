@@ -15,7 +15,7 @@
         return { title: "艾迪已配置完成并正在运行", short: "运行中", description: "AI 模型已连接，微信已连接。现在可以关闭控制中心，艾迪会继续在托盘运行。" };
       }
       if (wechat?.state === "degraded") {
-        return { title: "艾迪正在运行，微信没有连上", short: "微信异常", description: "AI 模型已连接，但微信没有连上，消息可能收不到。请点「连接微信」重新扫码。" };
+        return { title: "艾迪正在运行，微信还没连上", short: "重连中", description: "AI 模型已连接，微信暂时没有确认成功。艾迪会自动重连，请稍等片刻；如果持续收不到消息，再到诊断里查看原因。账户登录状态正常，无需其他操作。" };
       }
       return { title: "艾迪已启动，正在连接微信", short: "连接中", description: "AI 模型已连接，微信还在连接中。连上之后消息才会通。" };
     }

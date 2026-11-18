@@ -64,8 +64,12 @@ test("hero card claims WeChat only when the channel reports it connected", () =>
 
     const degraded = stateDisplay(phase, "running", onboarding, null, { state: "degraded" });
     assert.doesNotMatch(degraded.description, /微信已连接/);
-    assert.match(degraded.description, /没有连上/);
-    assert.equal(degraded.short, "微信异常");
+    assert.match(degraded.description, /没有确认成功|没连上/);
+    assert.equal(degraded.short, "重连中");
+    // A silent heartbeat right after a restart is not an expired login. The
+    // account token is intact; telling the user to re-scan sent a live-testing
+    // user through an unnecessary QR scan (2026-11-18).
+    assert.doesNotMatch(degraded.description, /重新扫码/);
 
     // No evidence at all must not be read as success either.
     const unknown = stateDisplay(phase, "running", onboarding, null, undefined);
@@ -91,6 +95,22 @@ test("a session-expired card offers a restart next to the re-scan", () => {
   assert.equal(view.buttonAction, "wechat_login");
   assert.equal(view.secondaryLabel, "重试启动");
   assert.equal(view.secondaryAction, "retry");
+});
+
+test("a silent heartbeat renders a retry button, not a re-scan button", () => {
+  // WECHAT_CHANNEL_SILENT now resolves to nextAction "retry". A restart-window
+  // heartbeat gap must not offer the QR scan as its primary action.
+  const view = resolveErrorView({
+    code: "WECHAT_CHANNEL_SILENT",
+    capability: "wechat",
+    summary: "微信连接还没有确认成功。",
+    repairAction: "艾迪会自动重连…账户登录状态正常，通常不需要重新扫码。",
+    nextAction: "retry",
+  });
+  assert.equal(view.buttonAction, "retry");
+  assert.equal(view.buttonLabel, "重试启动");
+  assert.equal(view.secondaryAction, "", "retry must not add a redundant secondary scan button");
+  assert.doesNotMatch(view.repairAction, /^点击.*重新扫码/);
 });
 
 test("a card that already restarts does not duplicate the action", () => {

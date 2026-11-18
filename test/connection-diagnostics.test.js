@@ -48,8 +48,14 @@ test("a running supervisor with no heartbeat never claims WeChat is connected", 
   assert.equal(silent.state, "degraded");
   assert.equal(silent.label, "连接异常");
   assert.equal(silent.diagnostic.code, "WECHAT_CHANNEL_SILENT");
-  assert.equal(silent.diagnostic.nextAction, "wechat_login");
+  // A silent heartbeat is NOT an expired login: the token is intact and the
+  // bridge is usually still completing its first poll after a restart. The
+  // headline action must be "wait / retry", never "re-scan the QR code".
+  assert.equal(silent.diagnostic.nextAction, "retry");
   assert.match(silent.detail, /一直没有成功连上微信/);
+  assert.match(silent.diagnostic.repairAction, /自动重连|无需其他操作/);
+  assert.doesNotMatch(silent.diagnostic.repairAction, /重新扫码/);
+  assert.doesNotMatch(silent.diagnostic.summary, /重新扫码/);
 });
 
 test("a channel that used to work and then went quiet is reported as degraded with the duration", () => {
