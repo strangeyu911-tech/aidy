@@ -15,8 +15,14 @@ const FIXED_LOGIC = `            if (typeof unpackDirName === "string") {
                 defines.UNPACK_DIR_NAME = (0, builder_util_1.generateKsuid)();
             }`;
 
+function classifyPortableImplementation(source) {
+  if (source.includes(BROKEN_LOGIC)) return "broken";
+  if (source.includes(FIXED_LOGIC)) return "patched";
+  return "unknown";
+}
+
 function patchPortableUnpackLogic(source) {
-  if (!source.includes(BROKEN_LOGIC)) {
+  if (classifyPortableImplementation(source) !== "broken") {
     throw new Error(
       "Unsupported electron-builder portable implementation; refusing to patch an unknown version.",
     );
@@ -28,18 +34,27 @@ async function buildPortable(args = process.argv.slice(2)) {
   const targetPath = require.resolve("app-builder-lib/out/targets/nsis/NsisTarget.js");
   const builderCli = require.resolve("electron-builder/out/cli/cli.js");
   const original = fs.readFileSync(targetPath, "utf8");
-  const patched = patchPortableUnpackLogic(original);
+  const state = classifyPortableImplementation(original);
+  if (state === "unknown") {
+    throw new Error(
+      "Unsupported electron-builder portable implementation; refusing to patch an unknown version.",
+    );
+  }
+  const needsPatch = state === "broken";
+  const patched = needsPatch ? original.replace(BROKEN_LOGIC, FIXED_LOGIC) : original;
   let restored = false;
 
   const restore = () => {
-    if (restored) {
+    // Only restore when this process applied the patch. An already-patched
+    // node_modules is a leftover from an interrupted build; leave it working.
+    if (restored || !needsPatch) {
       return;
     }
     fs.writeFileSync(targetPath, original, "utf8");
     restored = true;
   };
 
-  fs.writeFileSync(targetPath, patched, "utf8");
+  if (needsPatch) fs.writeFileSync(targetPath, patched, "utf8");
 
   try {
     const exitCode = await new Promise((resolve, reject) => {
@@ -82,4 +97,5 @@ module.exports = {
   FIXED_LOGIC,
   buildPortable,
   patchPortableUnpackLogic,
+  classifyPortableImplementation,
 };
