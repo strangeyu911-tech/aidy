@@ -283,7 +283,10 @@ class RuntimeSupervisor extends EventEmitter {
     const fingerprintMatches = profile?.verifiedFingerprint
       && profile.verifiedFingerprint === computeVerificationFingerprint(profile);
     if (!profile || profile.status !== "verified" || !profile.verifiedAt || !fingerprintMatches) {
-      throw Object.assign(new Error("A live-verified active model profile is required."), { code: missingCode });
+      throw withProfileState(
+        Object.assign(new Error("A live-verified active model profile is required."), { code: missingCode }),
+        typeof this.profileStore?.listMasked === "function" ? this.profileStore.listMasked() : [],
+      );
     }
     return profile;
   }
@@ -414,6 +417,10 @@ class RuntimeSupervisor extends EventEmitter {
       child.__cyberbossError = processError("WECHAT_ACCOUNT_SELECTION_REQUIRED", "检测到多个微信账号，需要先选择一个账号。", "wechat");
     } else if (child && component === "bridge" && /WECHAT_SESSION_EXPIRED|session\s+(?:has\s+)?expired|session\s+invalidated|errcode[=:\s-]+-14/i.test(output)) {
       child.__cyberbossError = processError("WECHAT_SESSION_EXPIRED", "微信登录已过期，需要重新扫码。", "wechat");
+    } else if (child && component === "bridge" && /CREDENTIAL_UNAVAILABLE/.test(output)) {
+      // The gateway could not read the account credential. This is a blocked
+      // state, not a crash loop: see BLOCKING_STARTUP_CODES.
+      child.__cyberbossError = processError("CREDENTIAL_UNAVAILABLE", "读取不到 CodeBuddy 的登录凭据。", "runtime");
     }
     if (child && component === "bridge" && output.includes("bridge loop started")) {
       child.__cyberbossReady = true;
@@ -441,7 +448,7 @@ class RuntimeSupervisor extends EventEmitter {
     // an account). Restarting cannot fix them: it just burns the circuit breaker and
     // replaces the real reason with a generic "kept exiting" message, which is how
     // Aidy used to go silent with no way for the user to know why.
-    const blocking = blockingWechatError(child.__cyberbossError);
+    const blocking = blockingStartupError(child.__cyberbossError);
     if (component === "bridge" && blocking) {
       this.phase = "error";
       this.lastError = friendlyProcessError(blocking);
@@ -637,14 +644,40 @@ function processError(code, message, capability) {
   return error;
 }
 
-const BLOCKING_WECHAT_CODES = new Set([
+const BLOCKING_STARTUP_CODES = new Set([
   "WECHAT_LOGIN_REQUIRED",
   "WECHAT_ACCOUNT_SELECTION_REQUIRED",
   "WECHAT_SESSION_EXPIRED",
+  // The gateway cannot read the credential. Restarting cannot fix that: the
+  // credential file is encrypted with a key only the WorkBuddy desktop hands to
+  // a child *it* spawned, and Aidy spawns the gateway itself. Retrying would
+  // burn the breaker and replace the real reason with "kept exiting after 3
+  // times", which is worse than saying it once.
+  "CREDENTIAL_UNAVAILABLE",
 ]);
 
-function blockingWechatError(error) {
-  return error && BLOCKING_WECHAT_CODES.has(error.code) ? error : null;
+function blockingStartupError(error) {
+  return error && BLOCKING_STARTUP_CODES.has(error.code) ? error : null;
+}
+
+/**
+ * Attach "is anything configured at all?" to a missing-profile error.
+ *
+ * "No engine" has two completely different causes and two different fixes: no
+ * profile was ever configured (add one), or a configured profile was invalidated
+ * (re-verify it). Reporting the wrong one sends the user in circles — which is
+ * what a bare `NO_ACTIVE_ENGINE` did while the real cause was an unreadable
+ * credential.
+ */
+function withProfileState(error, profiles) {
+  const list = Array.isArray(profiles) ? profiles : [];
+  const invalidated = list.filter((item) => item && item.status === "unverified");
+  error.profilesConfigured = list.length;
+  error.invalidatedProfileCount = invalidated.length;
+  error.verificationErrors = [...new Set(
+    invalidated.map((item) => normalizeText(item.verificationError)).filter(Boolean),
+  )];
+  return error;
 }
 
 function normalizeGraceMs(value) {
@@ -814,6 +847,7 @@ function isAsarPath(value) {
 module.exports = {
   RuntimeSupervisor,
   assertElectronNodeRuntimeAvailable,
+  blockingStartupError,
   checkReady,
   friendlyProcessError,
   normalizeGraceMs,

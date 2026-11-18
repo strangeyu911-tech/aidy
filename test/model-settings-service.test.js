@@ -7,11 +7,27 @@ const os = require("node:os");
 const path = require("node:path");
 
 const {
+  ERROR_GUIDANCE,
   ModelSettingsService,
   buildEngineSnapshot,
 } = require("../src/desktop/model-settings-service");
 const { ProviderProfileStore, computeVerificationFingerprint } = require("../src/core/provider-profile-store");
 const { CredentialVault } = require("../src/security/credential-vault");
+
+test("an unreadable WorkBuddy credential gets its own guidance, not the expired-login one", () => {
+  // Until this existed, a gateway that could not decrypt the credential
+  // surfaced as CODEBUDDY_LOGIN_REQUIRED — "还没有检测到可用的 WorkBuddy 登录" —
+  // which sent the user through re-login, re-scan and restart-everything. None
+  // of those can fix it, because the credential is encrypted with a key only
+  // the WorkBuddy desktop hands to a child it spawned itself.
+  const credential = ERROR_GUIDANCE.CREDENTIAL_UNAVAILABLE;
+  const login = ERROR_GUIDANCE.CODEBUDDY_LOGIN_REQUIRED;
+  assert.ok(credential, "the state needs its own entry");
+  assert.notEqual(credential.category, login.category);
+  assert.notDeepEqual(credential.repairAction, login.repairAction);
+  assert.match(credential.summary, /凭据/);
+  assert.match(credential.repairAction, /API Key/, "it must name something that actually helps");
+});
 
 test("renderer profile snapshot contains flags but no secret material", async () => {
   const harness = createHarness();

@@ -1,9 +1,9 @@
-const fs = require("fs");
 const path = require("path");
 
 const { resolveSelectedAccount } = require("../adapters/channel/weixin/account-store");
 const { loadPersistedContextTokens } = require("../adapters/channel/weixin/context-token-store");
 const { resolvePreferredSenderId } = require("../core/default-targets");
+const { evaluateSendableFile, collectAllowedSendRoots } = require("./sendable-file-policy");
 
 class ChannelFileService {
   constructor({ config, channelAdapter, sessionStore }) {
@@ -35,14 +35,21 @@ class ChannelFileService {
     if (!requestedPath) {
       throw new Error("Missing file path to send.");
     }
-    const resolvedPath = path.resolve(requestedPath);
-    if (!fs.existsSync(resolvedPath)) {
-      throw new Error(`File does not exist: ${resolvedPath}`);
+
+    // Containment + denylist + size. Returns a symlink-resolved real path, so
+    // everything below operates on the file that will actually be read.
+    const verdict = evaluateSendableFile({
+      resolvedPath: path.resolve(requestedPath),
+      allowedRoots: collectAllowedSendRoots({ config: this.config, sessionStore: this.sessionStore }),
+      maxBytes: this.config?.channelFileMaxBytes,
+    });
+    if (!verdict.ok) {
+      const error = new Error(`Refusing to send file: ${verdict.detail}`);
+      error.code = "CHANNEL_FILE_REFUSED";
+      error.reason = verdict.reason;
+      throw error;
     }
-    const stat = fs.statSync(resolvedPath);
-    if (!stat.isFile()) {
-      throw new Error(`Only files can be sent, not directories: ${resolvedPath}`);
-    }
+    const resolvedPath = verdict.realPath;
 
     await this.channelAdapter.sendTyping({
       userId: targetUserId,
@@ -59,7 +66,7 @@ class ChannelFileService {
       status: 0,
       contextToken,
     }).catch(() => {});
-    return { userId: targetUserId, filePath: resolvedPath };
+    return { userId: targetUserId, filePath: resolvedPath, sizeBytes: verdict.sizeBytes };
   }
 }
 

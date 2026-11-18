@@ -4,48 +4,125 @@ const { buildRuntimeScopeKey, normalizeRuntimeScope } = require("../api/conversa
 const { normalizeModelCatalog } = require("./model-catalog");
 const { normalizeCommandTokens } = require("../shared/approval-command");
 const { normalizeWorkspaceRoot } = require("../../../core/workspace-path");
+const { AtomicJsonStore } = require("../../../core/atomic-json-store");
+
+/**
+ * One `AtomicJsonStore` per sessions file, shared by every adapter in the
+ * process.
+ *
+ * This is the fix for the "five writers, one file" bug (P0-07). Five runtime
+ * adapters are constructed at startup and each one used to own a private
+ * `this.state` snapshot of `sessions.json`. Whichever adapter wrote second
+ * wrote its whole snapshot back, silently discarding the other's new binding —
+ * so switching runtime could orphan the conversation pointer that the previous
+ * runtime had just created. Sharing the store means every write reads the
+ * current file first (`AtomicJsonStore.update` re-reads when mtime/size moved),
+ * merges, then renames into place atomically.
+ *
+ * A module-level map is deliberate: the adapters do not know about each other
+ * and are constructed in several places (including tests), so the file path is
+ * the only stable identity available.
+ */
+const sharedStores = new Map();
+
+function resolveSharedStore(filePath) {
+  const key = path.resolve(filePath);
+  const existing = sharedStores.get(key);
+  if (existing) return existing;
+  const store = new AtomicJsonStore({
+    filePath,
+    defaultValue: createEmptyState(),
+    // `normalizeSessionState` also reports whether it changed anything; the
+    // store only needs the value, and a value that is already canonical costs
+    // one extra pass at read time and nothing else.
+    normalize: (value) => normalizeSessionState(coerceSessionState(value)).state,
+    onCorrupt: ({ filePath: corruptPath, backupPath }) => {
+      process.emitWarning(`[cyberboss] sessions file was unreadable (${corruptPath}); kept a copy at ${backupPath}`);
+    },
+  });
+  sharedStores.set(key, store);
+  return store;
+}
+
+/** Test hook: drop the shared stores so a fixture can start from a clean file. */
+function resetSharedSessionStores() {
+  sharedStores.clear();
+}
 
 class SessionStore {
   constructor({ filePath, runtimeId = "" }) {
     this.filePath = filePath;
     this.runtimeId = normalizeValue(runtimeId);
-    this.state = createEmptyState();
     this.ensureParentDirectory();
+    this.store = resolveSharedStore(filePath);
     this.load();
+  }
+
+  /**
+   * The current state, always read through the shared store.
+   *
+   * A getter rather than a field: a field is a snapshot, and a snapshot is
+   * exactly what let one adapter clobber another. Reads are served from the
+   * store's mtime-keyed cache, so this is a `stat` plus a shallow parse, not a
+   * full file read on every access.
+   */
+  get state() {
+    return this.store.read();
   }
 
   ensureParentDirectory() {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
   }
 
+  /**
+   * Reads once through the store (so a corrupt file is detected and copied
+   * aside at startup), then rewrites the file if normalisation actually changed
+   * anything.
+   *
+   * That rewrite is not cosmetic. A `sessions.json` written by an older build
+   * can hold two keys for the same directory (`D:/work` and `D:\work`); readers
+   * merge them, but without the rewrite every read has to redo the merge and the
+   * on-disk file keeps disagreeing with what the app believes.
+   */
   load() {
+    this.store.read();
+    let raw;
     try {
-      const raw = fs.readFileSync(this.filePath, "utf8");
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && parsed.bindings) {
-        const normalized = normalizeSessionState({
-          ...createEmptyState(),
-          ...parsed,
-          bindings: parsed.bindings || {},
-          approvalCommandAllowlistByWorkspaceRoot: parsed.approvalCommandAllowlistByWorkspaceRoot || {},
-          approvalPromptStateByThreadId: parsed.approvalPromptStateByThreadId || {},
-          availableModelCatalog: parsed.availableModelCatalog || {
-            models: [],
-            updatedAt: "",
-          },
-        });
-        this.state = normalized.state;
-        if (normalized.changed) {
-          this.save();
-        }
-      }
+      raw = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
     } catch {
-      this.state = createEmptyState();
+      // Missing or unreadable; the store already returned its default value.
+      return;
+    }
+    const normalized = normalizeSessionState(coerceSessionState(raw));
+    if (normalized.changed) {
+      this.store.write(normalized.state);
     }
   }
 
+  /**
+   * Kept for compatibility with existing call sites. It writes the current
+   * state atomically (temp file + rename), so a crash mid-write can no longer
+   * truncate `sessions.json` and reset every conversation pointer.
+   *
+   * Prefer `mutate()` for anything that changes state: `save()` cannot merge
+   * with a concurrent writer, `mutate()` can.
+   */
   save() {
-    fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2));
+    return this.store.write(this.state);
+  }
+
+  /**
+   * Read-modify-write against the freshest on-disk state.
+   *
+   * `mutator` receives a mutable draft and must return it (or nothing). The
+   * write is atomic and merges with any change another adapter made since our
+   * last read.
+   */
+  mutate(mutator) {
+    return this.store.update((draft) => {
+      const result = mutator(draft);
+      return result === undefined ? draft : result;
+    });
   }
 
   getBinding(bindingKey) {
@@ -64,12 +141,14 @@ class SessionStore {
   }
 
   updateBinding(bindingKey, nextBinding) {
-    this.state.bindings[bindingKey] = {
-      ...(this.state.bindings[bindingKey] || {}),
-      ...(nextBinding || {}),
-    };
-    this.save();
-    return this.state.bindings[bindingKey];
+    const state = this.mutate((draft) => {
+      draft.bindings[bindingKey] = {
+        ...(draft.bindings[bindingKey] || {}),
+        ...(nextBinding || {}),
+      };
+      return draft;
+    });
+    return state.bindings[bindingKey];
   }
 
   getThreadIdForWorkspace(bindingKey, workspaceRoot, runtimeId = this.runtimeId) {
@@ -311,40 +390,42 @@ class SessionStore {
     if (!normalizedAccountId || !normalizedSenderId) {
       return [];
     }
-    const bindings = this.state.bindings || {};
     const changedKeys = new Set();
-    for (const [sourceKey, source] of Object.entries(bindings)) {
-      if (!source || typeof source !== "object") continue;
-      if (normalizeValue(source.senderId) !== normalizedSenderId) continue;
-      if (normalizeValue(source.accountId) === normalizedAccountId) continue;
-      const parts = sourceKey.split(":");
-      if (parts.length < 3) continue;
-      parts[1] = normalizedAccountId;
-      const targetKey = parts.join(":");
-      if (targetKey === sourceKey) continue;
-      const target = bindings[targetKey];
-      if (!target) {
-        const inherited = normalizeBinding({
-          ...source,
-          accountId: normalizedAccountId,
-          legacyAccountIds: uniqueNonEmpty([
-            ...(Array.isArray(source.legacyAccountIds) ? source.legacyAccountIds : []),
-            normalizeValue(source.accountId),
-          ]),
-        });
-        if (!inherited) continue;
-        bindings[targetKey] = inherited;
-        changedKeys.add(targetKey);
-        continue;
+    // Runs inside mutate: `this.state` is now a read-only projection of the
+    // shared store, so the old in-place edit of `this.state.bindings` would be
+    // discarded. Merge against the freshest draft instead.
+    this.mutate((draft) => {
+      const bindings = draft.bindings || (draft.bindings = {});
+      for (const [sourceKey, source] of Object.entries(bindings)) {
+        if (!source || typeof source !== "object") continue;
+        if (normalizeValue(source.senderId) !== normalizedSenderId) continue;
+        if (normalizeValue(source.accountId) === normalizedAccountId) continue;
+        const parts = sourceKey.split(":");
+        if (parts.length < 3) continue;
+        parts[1] = normalizedAccountId;
+        const targetKey = parts.join(":");
+        if (targetKey === sourceKey) continue;
+        const target = bindings[targetKey];
+        if (!target) {
+          const inherited = normalizeBinding({
+            ...source,
+            accountId: normalizedAccountId,
+            legacyAccountIds: uniqueNonEmpty([
+              ...(Array.isArray(source.legacyAccountIds) ? source.legacyAccountIds : []),
+              normalizeValue(source.accountId),
+            ]),
+          });
+          if (!inherited) continue;
+          bindings[targetKey] = inherited;
+          changedKeys.add(targetKey);
+          continue;
+        }
+        if (mergeThreadBindings({ target, source, fromAccountId: normalizeValue(source.accountId) })) {
+          changedKeys.add(targetKey);
+        }
       }
-      if (mergeThreadBindings({ target, source, fromAccountId: normalizeValue(source.accountId) })) {
-        changedKeys.add(targetKey);
-      }
-    }
-    if (!changedKeys.size) {
-      return [];
-    }
-    this.save();
+      return draft;
+    });
     return [...changedKeys];
   }
 
@@ -404,15 +485,18 @@ class SessionStore {
       return this.getApprovalCommandAllowlistForWorkspace(workspaceRoot);
     }
     const current = this.getApprovalCommandAllowlistForWorkspace(normalizedWorkspaceRoot);
-    if (!current.some((entry) => isSameTokenList(entry, normalizedTokens))) {
-      current.push(normalizedTokens);
-      this.state.approvalCommandAllowlistByWorkspaceRoot = {
-        ...(this.state.approvalCommandAllowlistByWorkspaceRoot || {}),
+    if (current.some((entry) => isSameTokenList(entry, normalizedTokens))) {
+      return current;
+    }
+    current.push(normalizedTokens);
+    const state = this.mutate((draft) => {
+      draft.approvalCommandAllowlistByWorkspaceRoot = {
+        ...(draft.approvalCommandAllowlistByWorkspaceRoot || {}),
         [normalizedWorkspaceRoot]: current,
       };
-      this.save();
-    }
-    return current;
+      return draft;
+    });
+    return state.approvalCommandAllowlistByWorkspaceRoot[normalizedWorkspaceRoot] || current;
   }
 
   getApprovalPromptState(threadId) {
@@ -438,29 +522,32 @@ class SessionStore {
     if (!normalizedThreadId || !normalizedRequestId) {
       return null;
     }
-    this.state.approvalPromptStateByThreadId = {
-      ...(this.state.approvalPromptStateByThreadId || {}),
-      [normalizedThreadId]: {
-        requestId: normalizedRequestId,
-        signature: normalizedSignature,
-        promptedAt: new Date().toISOString(),
-      },
-    };
-    this.save();
+    this.mutate((draft) => {
+      draft.approvalPromptStateByThreadId = {
+        ...(draft.approvalPromptStateByThreadId || {}),
+        [normalizedThreadId]: {
+          requestId: normalizedRequestId,
+          signature: normalizedSignature,
+          promptedAt: new Date().toISOString(),
+        },
+      };
+      return draft;
+    });
     return this.getApprovalPromptState(normalizedThreadId);
   }
 
   clearApprovalPrompt(threadId) {
     const normalizedThreadId = normalizeValue(threadId);
-    if (!normalizedThreadId || !this.state.approvalPromptStateByThreadId?.[normalizedThreadId]) {
+    if (!normalizedThreadId) {
       return;
     }
-    const next = {
-      ...(this.state.approvalPromptStateByThreadId || {}),
-    };
-    delete next[normalizedThreadId];
-    this.state.approvalPromptStateByThreadId = next;
-    this.save();
+    this.mutate((draft) => {
+      if (!draft.approvalPromptStateByThreadId?.[normalizedThreadId]) return draft;
+      const next = { ...(draft.approvalPromptStateByThreadId || {}) };
+      delete next[normalizedThreadId];
+      draft.approvalPromptStateByThreadId = next;
+      return draft;
+    });
   }
 
   getAvailableModelCatalog() {
@@ -481,12 +568,14 @@ class SessionStore {
     if (!normalizedModels.length) {
       return null;
     }
-    this.state.availableModelCatalog = {
-      models: normalizedModels,
-      updatedAt: new Date().toISOString(),
-    };
-    this.save();
-    return this.state.availableModelCatalog;
+    const state = this.mutate((draft) => {
+      draft.availableModelCatalog = {
+        models: normalizedModels,
+        updatedAt: new Date().toISOString(),
+      };
+      return draft;
+    });
+    return state.availableModelCatalog;
   }
 
   buildBindingKey({ workspaceId, accountId, senderId }) {
@@ -503,6 +592,30 @@ function createEmptyState() {
       models: [],
       updatedAt: "",
     },
+  };
+}
+
+/**
+ * Shape any on-disk value into a complete state object.
+ *
+ * A legacy file may be missing whole sections (the approval maps were added
+ * later), and a file whose `bindings` is not an object is not usable at all —
+ * in that case fall back to an empty state rather than throwing on every read.
+ */
+function coerceSessionState(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return createEmptyState();
+  }
+  if (!value.bindings || typeof value.bindings !== "object" || Array.isArray(value.bindings)) {
+    return createEmptyState();
+  }
+  return {
+    ...createEmptyState(),
+    ...value,
+    bindings: value.bindings,
+    approvalCommandAllowlistByWorkspaceRoot: value.approvalCommandAllowlistByWorkspaceRoot || {},
+    approvalPromptStateByThreadId: value.approvalPromptStateByThreadId || {},
+    availableModelCatalog: value.availableModelCatalog || { models: [], updatedAt: "" },
   };
 }
 
@@ -949,4 +1062,4 @@ function sameRuntimeScope(left, right) {
     && left.runtimeIdentityFingerprint === right.runtimeIdentityFingerprint;
 }
 
-module.exports = { SessionStore, migrateLegacyBinding };
+module.exports = { SessionStore, migrateLegacyBinding, resetSharedSessionStores };

@@ -127,6 +127,47 @@ class ThreadStateStore {
     return next;
   }
 
+  /**
+   * True when the thread claims to be running but has produced no event for
+   * longer than `ttlMs`.
+   *
+   * `status === "running"` is set by `runtime.turn.started` and cleared by a
+   * terminal event. When that terminal event is lost (runtime killed, SSE frame
+   * dropped, process crash) the status stays "running" forever — and
+   * `isTurnDispatchBlocked` treats that as "a turn is in flight", so every later
+   * message is queued and never sent. The bot reads and never answers (P0-09).
+   */
+  isRunningStale(threadId, { ttlMs = 10 * 60_000, now = Date.now() } = {}) {
+    const normalizedThreadId = normalizeThreadId(threadId);
+    if (!normalizedThreadId) return false;
+    const state = this.stateByThreadId.get(normalizedThreadId);
+    if (!state || state.status !== "running") return false;
+    const updatedAtMs = Date.parse(state.updatedAt || "");
+    // A running state without a readable timestamp cannot be aged; treat it as
+    // stale rather than letting it block the scope forever.
+    if (!Number.isFinite(updatedAtMs)) return true;
+    return now - updatedAtMs > ttlMs;
+  }
+
+  /**
+   * Flip a stale `running` state back to `idle`. Returns true when it changed
+   * something, so the caller can log the recovery once instead of on every poll.
+   */
+  resetStaleRunning(threadId, { ttlMs = 10 * 60_000, now = Date.now() } = {}) {
+    if (!this.isRunningStale(threadId, { ttlMs, now })) return false;
+    const normalizedThreadId = normalizeThreadId(threadId);
+    const current = this.stateByThreadId.get(normalizedThreadId);
+    this.stateByThreadId.set(normalizedThreadId, {
+      ...current,
+      status: "idle",
+      updatedAt: new Date(now).toISOString(),
+      // Surfaced by the control center: the turn did not fail loudly, it simply
+      // never reported back, and the user deserves to know which one.
+      lastError: (typeof current?.lastError === "string" ? current.lastError.trim() : "") || "TURN_EVENT_LOST",
+    });
+    return true;
+  }
+
   snapshot() {
     return Array.from(this.stateByThreadId.values()).map((entry) => ({ ...entry }));
   }

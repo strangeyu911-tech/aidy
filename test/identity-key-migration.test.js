@@ -18,7 +18,7 @@ function tempDir(prefix) {
 }
 
 function writeBinding(store, key, binding) {
-  store.state.bindings[key] = binding;
+  store.updateBinding(key, binding);
 }
 
 function botBinding(accountId, threadId, workspace = "D:\\Ws") {

@@ -1,4 +1,3 @@
-const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -53,6 +52,9 @@ const { coalesceSystemMessages, SystemMessageQueueStore } = require("./system-me
 const { SystemMessageDispatcher } = require("./system-message-dispatcher");
 const { TimelineScreenshotQueueStore } = require("./timeline-screenshot-queue-store");
 const { TurnGateStore } = require("./turn-gate-store");
+const { InboundOwnerGate } = require("./inbound-owner-gate");
+const { SupervisionFeedbackStore } = require("./supervision-feedback-store");
+const { evaluateWorkspaceBind, expandHomePath } = require("./workspace-bind-policy");
 const { normalizeWorkspaceRoot } = require("./workspace-path");
 const { ReminderQueueStore } = require("../adapters/channel/weixin/reminder-queue-store");
 const {
@@ -66,6 +68,7 @@ const {
 const { runSystemCheckinPoller } = require("../app/system-checkin-poller");
 const { createProjectTooling } = require("../tools/create-project-tooling");
 const { ComponentLogger } = require("./component-logger");
+const { createCorruptionReporter } = require("./atomic-json-store");
 const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000;
 const MIN_LONG_POLL_TIMEOUT_MS = 2_000;
 const SESSION_EXPIRED_ERRCODE = -14;
@@ -116,15 +119,20 @@ class CyberbossApp {
     this.systemMessageQueue = new SystemMessageQueueStore({
       filePath: config.systemMessageQueueFile,
       resolveSupervisionKey: (message) => this.resolveLegacySupervisionKey(message),
+      onCorrupt: createCorruptionReporter(this.logger),
     });
     this.deferredSystemReplyQueue = new DeferredSystemReplyStore({
       filePath: config.deferredSystemReplyQueueFile,
       maxAgeMs: config.deferredSystemReplyMaxAgeMs,
+      onCorrupt: createCorruptionReporter(this.logger),
     });
     this.proactiveDeliveryLog = config.proactiveDeliveryLogFile
       ? new ProactiveDeliveryLog({ filePath: config.proactiveDeliveryLogFile })
       : null;
-    this.checkinConfigStore = new CheckinConfigStore({ filePath: config.checkinConfigFile });
+    this.checkinConfigStore = new CheckinConfigStore({
+      filePath: config.checkinConfigFile,
+      onCorrupt: createCorruptionReporter(this.logger),
+    });
     this.desktopStateStore = new DesktopStateStore({ stateDir: config.stateDir });
     this.zhijiantimeClient = new ZhijiantimeClient({
       rootDir: process.env.CYBERBOSS_HOME || path.resolve(__dirname, "..", ".."),
@@ -136,9 +144,22 @@ class CyberbossApp {
       client: this.zhijiantimeClient,
       planStore: this.supervisionPlanStore,
     });
-    this.timelineScreenshotQueue = new TimelineScreenshotQueueStore({ filePath: config.timelineScreenshotQueueFile });
-    this.reminderQueue = new ReminderQueueStore({ filePath: config.reminderQueueFile });
-    this.turnGateStore = new TurnGateStore();
+    this.timelineScreenshotQueue = new TimelineScreenshotQueueStore({
+      filePath: config.timelineScreenshotQueueFile,
+      onCorrupt: createCorruptionReporter(this.logger),
+    });
+    this.reminderQueue = new ReminderQueueStore({
+      filePath: config.reminderQueueFile,
+      onCorrupt: createCorruptionReporter(this.logger),
+    });
+    this.turnGateStore = new TurnGateStore({
+      // A turn whose terminal event never arrived (killed app-server, dropped
+      // SSE frame, runtime crash) leaves the scope permanently blocked: every
+      // later message is routed into the pending queue and never dispatched, so
+      // the bot reads messages and stays silent forever (P0-09). Expiring
+      // releases the scope and this callback does the recovery.
+      onExpire: (info) => this.handleTurnGateExpired(info),
+    });
     this.pendingInboundByScope = new Map();
     this.pendingImageInboundByScope = new Map();
     this.turnBoundaryScopeKeys = new Set();
@@ -157,6 +178,21 @@ class CyberbossApp {
     this.runtimeState = null;
     this.channelHealth = dependencies.channelHealth || createChannelHealth({ maxConsecutiveTimeouts: MAX_CONSECUTIVE_TIMEOUTS });
     this.wechatActivityStore = dependencies.wechatActivityStore || (config.stateDir ? new WechatActivityStore({ stateDir: config.stateDir }) : null);
+    // Security boundary: nothing below this layer may drive a turn unless the
+    // sender is the owner. See src/core/inbound-owner-gate.js for why the first
+    // message of a fresh install is the one and only permissive branch.
+    this.inboundOwnerGate = dependencies.inboundOwnerGate || new InboundOwnerGate({
+      config,
+      getSessionStore: () => this.runtimeAdapter?.getSessionStore?.() || null,
+      stateDir: config.stateDir,
+      logger: this.logger,
+    });
+    // Feeds the random check-in backoff: without it the scheduler cannot tell an
+    // answered check-in from an ignored one. Written here (bridge, on inbound)
+    // and read by the desktop scheduler. See supervision-feedback-store.js.
+    this.supervisionFeedbackStore = dependencies.supervisionFeedbackStore || (config.supervisionFeedbackFile
+      ? new SupervisionFeedbackStore({ filePath: config.supervisionFeedbackFile })
+      : null);
   }
 
   async ensureRuntimeAdapter() {
@@ -756,6 +792,38 @@ class CyberbossApp {
       attachmentCount: Array.isArray(normalized.attachments) ? normalized.attachments.length : 0,
     });
 
+    // Owner gate. Fail-closed once ownership is known; the only permissive
+    // branch is the first message of a fresh install, which also locks itself
+    // (see inbound-owner-gate.js). Rejecting here means no turn is created, no
+    // runtime is touched, and no tool can run on behalf of a stranger.
+    const ownership = this.inboundOwnerGate.check({
+      accountId: normalized.accountId,
+      senderId: normalized.senderId,
+    });
+    if (!ownership.allowed) {
+      this.logRuntimeDiagnostic?.("inbound.owner_rejected", {
+        turnCorrelation,
+        reason: ownership.reason,
+        verified: ownership.verified,
+      });
+      return false;
+    }
+
+    // The owner spoke: this is what keeps the random check-in cadence honest.
+    // `receivedAt` (not "now") on purpose — an offline message delivered hours
+    // later must not read as "the user is responding right now", otherwise a
+    // backlog of old messages would reset a backoff the user actually earned.
+    if (this.supervisionFeedbackStore) {
+      const repliedAt = normalizeText(normalized.receivedAt) || new Date().toISOString();
+      try {
+        this.supervisionFeedbackStore.markUserReply(repliedAt);
+      } catch (error) {
+        // Losing one feedback write costs at most a slightly early check-in;
+        // it must never cost the user's message.
+        this.logger?.warn?.("supervision.feedback_write_failed", { reason: error?.message || String(error) });
+      }
+    }
+
     this.primeDeferredRepliesForSender(normalized);
     try {
       await this.handlePreparedMessage({ ...normalized, turnCorrelation }, { allowCommands: true });
@@ -1009,7 +1077,63 @@ class CyberbossApp {
     }
     const threadId = this.runtimeAdapter.getSessionStore().getThreadIdForWorkspace(bindingKey, workspaceRoot);
     const threadState = threadId ? this.threadStateStore.getThreadState(threadId) : null;
-    return threadState?.status === "running" || hasRpcId(threadState?.pendingApproval?.requestId);
+    if (threadState?.status === "running") {
+      // Second half of P0-09. The turn gate can expire while the thread still
+      // claims to be running, because the two are cleared by different events:
+      // a lost terminal event leaves the gate to time out but the thread state
+      // stays "running" forever. Reset it here — the same call also tells us
+      // whether it was genuinely fresh.
+      //
+      // A store without this capability is treated as "still busy" on purpose: an
+      // unrecognised store must not become a way to force a concurrent turn.
+      if (typeof this.threadStateStore?.resetStaleRunning !== "function") {
+        return true;
+      }
+      const recovered = this.threadStateStore.resetStaleRunning(threadId, {
+        ttlMs: this.turnGateStore.turnGateTtlMs,
+      });
+      if (!recovered) {
+        return true;
+      }
+      this.logRuntimeDiagnostic?.("turn_gate.stale_thread_recovered", {
+        scopeKey,
+        threadIdFingerprint: fingerprint(threadId),
+      });
+    }
+    return hasRpcId(threadState?.pendingApproval?.requestId);
+  }
+
+  /**
+   * Recovery for a turn whose terminal event never arrived.
+   *
+   * Called synchronously from `TurnGateStore` when a scope outlives the TTL.
+   * Three things follow from the release:
+   *
+   *   - the scope is already unblocked (the store removed it), so the next
+   *     inbound message can dispatch;
+   *   - a typing indicator started by the dead turn is switched off, because
+   *     nothing else will: the terminal event that would have done it is the very
+   *     event that was lost;
+   *   - any message queued behind the dead turn is flushed now rather than on
+   *     the next poll, because the user has already waited the TTL.
+   */
+  handleTurnGateExpired({ scopeKey = "", bindingKey = "", workspaceRoot = "", startedAt = 0, expiredAt = Date.now() } = {}) {
+    const heldMs = Math.max(0, expiredAt - (Number.isFinite(startedAt) && startedAt > 0 ? startedAt : expiredAt));
+    this.logger?.warn?.("turn_gate.expired", { scopeKey, heldMs });
+    this.logRuntimeDiagnostic?.("turn_gate.expired", { scopeKey, heldMs });
+
+    const target = this.streamDelivery?.getReplyTargetForBinding?.(bindingKey);
+    if (target?.userId && target?.contextToken) {
+      void this.channelAdapter?.sendTyping?.({
+        userId: target.userId,
+        status: 0,
+        contextToken: target.contextToken,
+      })?.catch?.(() => {});
+    }
+
+    if (bindingKey && workspaceRoot) {
+      void this.flushPendingInboundMessages({ bindingKey, workspaceRoot })?.catch?.(() => {});
+    }
   }
 
   async dispatchPreparedTurn({ bindingKey, workspaceRoot, prepared }) {
@@ -1571,6 +1695,11 @@ class CyberbossApp {
       attachments,
       stateDir: this.config.stateDir,
       cdnBaseUrl: this.config.weixinCdnBaseUrl,
+      extraOrigins: this.config.weixinAttachmentAllowedOrigins,
+      maxBytes: this.config.weixinAttachmentMaxBytes,
+      // Overridable transport. Production leaves this unset and gets the pinned
+      // node:http(s) client; tests inject a stub instead of patching global.fetch.
+      request: this.mediaRequest,
       messageId: normalized.messageId,
       receivedAt: normalized.receivedAt,
     });
@@ -1816,7 +1945,14 @@ class CyberbossApp {
   }
 
   async handleBindCommand(normalized, command) {
-    const workspaceRoot = normalizeWorkspacePath(command.args);
+    // `~` is expanded before the absolute-path check: the command is typed in a
+    // chat window, so there is no shell to do it, and "/bind ~/work" is the
+    // natural way to say "a folder under my home directory".
+    //
+    // `config.homeDir` is an injection point for tests only; production leaves it
+    // empty and the real home directory is used.
+    const homeOverride = normalizeText(this.config?.homeDir);
+    const workspaceRoot = normalizeWorkspacePath(expandHomePath(command.args, { homeDir: homeOverride }));
     if (!workspaceRoot) {
       await this.channelAdapter.sendText({
         userId: normalized.senderId,
@@ -1835,20 +1971,22 @@ class CyberbossApp {
       return;
     }
 
-    if (!isPathWithinAllowedDirectories(workspaceRoot)) {
+    const bindVerdict = evaluateWorkspaceBind(workspaceRoot, { config: this.config, homeDir: homeOverride });
+    if (!bindVerdict.ok) {
       await this.channelAdapter.sendText({
         userId: normalized.senderId,
-        text: "⚠️ 这个路径必须位于你的用户目录或当前工作目录之内。",
+        text: `⚠️ ${bindVerdict.detail}`,
         contextToken: normalized.contextToken,
       });
       return;
     }
+    const boundWorkspaceRoot = bindVerdict.resolvedPath;
 
-    const stats = await fs.promises.stat(workspaceRoot).catch(() => null);
+    const stats = await fs.promises.stat(boundWorkspaceRoot).catch(() => null);
     if (!stats?.isDirectory()) {
       await this.channelAdapter.sendText({
         userId: normalized.senderId,
-        text: `❌ 目录不存在\n${workspaceRoot}`,
+        text: `❌ 目录不存在\n${boundWorkspaceRoot}`,
         contextToken: normalized.contextToken,
       });
       return;
@@ -1859,10 +1997,10 @@ class CyberbossApp {
       accountId: this.activeIdentityKey || normalized.accountId,
       senderId: normalized.senderId,
     });
-    this.runtimeAdapter.getSessionStore().setActiveWorkspaceRoot(bindingKey, workspaceRoot);
+    this.runtimeAdapter.getSessionStore().setActiveWorkspaceRoot(bindingKey, boundWorkspaceRoot);
     await this.channelAdapter.sendText({
       userId: normalized.senderId,
-      text: `✅ 已绑定目录\n目录：${workspaceRoot}`,
+      text: `✅ 已绑定目录\n目录：${boundWorkspaceRoot}`,
       contextToken: normalized.contextToken,
     });
   }
@@ -2944,18 +3082,6 @@ function extractPathFromFileUri(value) {
   }
 }
 
-function isPathWithinAllowedDirectories(rawPath) {
-  const resolved = path.resolve(rawPath);
-  const normalized = resolved.replace(/\\/g, "/") + "/";
-  const allowedDirs = [
-    os.homedir(),
-    process.cwd(),
-    this?.config?.workspaceRoot,
-  ]
-    .filter(Boolean)
-    .map((dir) => path.resolve(dir).replace(/\\/g, "/") + "/");
-  return allowedDirs.some((prefix) => normalized.startsWith(prefix));
-}
 
 function normalizeCommandArgument(value) {
   return typeof value === "string" ? value.trim() : "";

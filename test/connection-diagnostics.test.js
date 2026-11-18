@@ -126,3 +126,39 @@ test("known diagnostics preserve explicit remediation and unknown diagnostics us
   assert.match(unknown.repairAction, /查看最近日志/);
   assert.equal(unknown.timestamp, "2026-09-01T00:00:00.000Z");
 });
+
+test("an empty engine tells the difference between 'never configured' and 'invalidated'", () => {
+  // Both used to be one English sentence plus a bare NO_ACTIVE_ENGINE, which
+  // pointed the user at "add a profile" even when the profile was right there
+  // and had merely been invalidated by a credential read failure.
+  const invalidated = createConnectionDiagnostic({
+    code: "NO_ACTIVE_ENGINE",
+    capability: "runtime",
+    invalidatedProfileCount: 2,
+    verificationErrors: ["account_identity_changed"],
+  }, { now });
+  assert.match(invalidated.summary, /重新验证/);
+  assert.doesNotMatch(invalidated.summary, /还没有可用/);
+  assert.equal(invalidated.remediationKnown, true);
+
+  const fresh = createConnectionDiagnostic({
+    code: "NO_ACTIVE_ENGINE",
+    capability: "runtime",
+    invalidatedProfileCount: 0,
+  }, { now });
+  assert.match(fresh.summary, /还没有可用/);
+  assert.notEqual(fresh.repairAction, invalidated.repairAction);
+
+  // The case that matters most: never hand the user an English internal sentence.
+  assert.doesNotMatch(invalidated.summary, /live-verified/i);
+  assert.doesNotMatch(fresh.summary, /live-verified/i);
+});
+
+test("the credential-cipher state names the remedies that do not work", () => {
+  const result = createConnectionDiagnostic({ code: "CREDENTIAL_UNAVAILABLE", capability: "runtime" }, { now });
+  assert.equal(result.remediationKnown, true);
+  assert.match(result.summary, /凭据/);
+  assert.match(result.repairAction, /重登/);
+  assert.match(result.repairAction, /API Key/);
+  assert.doesNotMatch(result.repairAction, /重新扫码$/, "re-scanning must never be the headline remedy");
+});

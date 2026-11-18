@@ -1,6 +1,8 @@
 const os = require("os");
 const path = require("path");
 
+const { DEFAULT_MAX_ATTACHMENT_BYTES } = require("../services/inbound-media-policy");
+
 function readConfig() {
   const argv = process.argv.slice(2);
   const mode = argv[0] || "";
@@ -29,6 +31,12 @@ function readConfig() {
     accountId: readTextEnv("CYBERBOSS_ACCOUNT_ID"),
     weixinBaseUrl: readTextEnv("CYBERBOSS_WEIXIN_BASE_URL") || "https://ilinkai.weixin.qq.com",
     weixinCdnBaseUrl: readTextEnv("CYBERBOSS_WEIXIN_CDN_BASE_URL") || "https://novac2c.cdn.weixin.qq.com/c2c",
+    // Attachment downloads are driven by a URL that arrives inside the message,
+    // so the origin is allow-listed (see services/inbound-media-policy.js). The
+    // CDN origin above is always allowed; this adds origins for a self-hosted
+    // mirror. It is operator configuration, never message input.
+    weixinAttachmentAllowedOrigins: readListEnv("CYBERBOSS_WEIXIN_ATTACHMENT_ORIGINS"),
+    weixinAttachmentMaxBytes: readIntEnv("CYBERBOSS_WEIXIN_ATTACHMENT_MAX_BYTES") ?? DEFAULT_MAX_ATTACHMENT_BYTES,
     weixinConfigFile: path.join(stateDir, "weixin-config.json"),
     weixinMinChunkChars: readIntEnv("CYBERBOSS_WEIXIN_MIN_CHUNK_CHARS"),
     weixinQrBotType: readTextEnv("CYBERBOSS_WEIXIN_QR_BOT_TYPE") || "3",
@@ -42,6 +50,9 @@ function readConfig() {
     // replies older than this are dropped rather than delivered late.
     deferredSystemReplyMaxAgeMs: readIntEnv("CYBERBOSS_DEFERRED_REPLY_MAX_AGE_MS"),
     checkinConfigFile: path.join(stateDir, "checkin-config.json"),
+    // Written by the bridge (on inbound), read by the desktop scheduler (to keep
+    // the random check-in cadence honest). One writer, one reader, by design.
+    supervisionFeedbackFile: path.join(stateDir, "supervision-feedback.json"),
     timelineScreenshotQueueFile: path.join(stateDir, "timeline-screenshot-queue.json"),
     projectToolContextFile: path.join(stateDir, "project-tool-runtime-context.json"),
     providerProfilesFile: path.join(stateDir, "provider-profiles.json"),

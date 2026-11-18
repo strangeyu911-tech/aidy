@@ -2,31 +2,10 @@ const crypto = require("crypto");
 const path = require("path");
 
 const { AtomicJsonStore } = require("./atomic-json-store");
+const { SUPERVISION_OUTCOME_SET: OUTCOMES } = require("./supervision-outcomes");
 
 const SOURCES = new Set(["random", "conversation", "context", "zhijiantime", "system_report"]);
 const STATES = new Set(["pending", "completed", "superseded", "skipped", "failed"]);
-
-/**
- * Closed vocabulary for `outcome` written by this store.
- *
- * Sources and states were always validated; outcome was a free string, so any
- * writer could invent a value that no reader understood. The 2026-09-22
- * "phantom checkpoint" incident left behind `user_denied_arrangement`, which no
- * code path in this repo can emit or interpret. Unknown values already on disk
- * are preserved verbatim (see normalizeCheckpoint) so a legacy file never loses
- * data, but `update()` refuses to write a value outside this set.
- */
-const OUTCOMES = new Set([
-  "",
-  "queued",
-  "newer_arrangement",
-  "suppressed_quiet_hours",
-  "pending_activity",
-  "target_unavailable",
-  "planning_created",
-  "external_rescheduled",
-  "archived",
-]);
 
 class SupervisionPlanStore {
   constructor({ stateDir, filePath } = {}) {

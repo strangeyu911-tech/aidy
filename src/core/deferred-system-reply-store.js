@@ -1,5 +1,4 @@
-const fs = require("fs");
-const path = require("path");
+const { AtomicJsonStore } = require("./atomic-json-store");
 
 /**
  * How long a deferred proactive reply stays worth sending.
@@ -17,33 +16,34 @@ const path = require("path");
  */
 const DEFAULT_MAX_AGE_MS = 10 * 60 * 1000;
 
+// Same failure shape as the reminder queue: a swallowed read error used to be
+// reported as "the queue is empty", and the next enqueue wrote that empty queue
+// back over the file. AtomicJsonStore makes the write all-or-nothing and keeps a
+// `.corrupt-<ts>` copy of anything it could not parse.
 class DeferredSystemReplyStore {
-  constructor({ filePath, maxAgeMs = DEFAULT_MAX_AGE_MS } = {}) {
+  constructor({ filePath, maxAgeMs = DEFAULT_MAX_AGE_MS, onCorrupt = null } = {}) {
     this.filePath = filePath;
     this.maxAgeMs = Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? maxAgeMs : DEFAULT_MAX_AGE_MS;
-    this.state = { replies: [] };
-    this.ensureParentDirectory();
-    this.load();
-  }
-
-  ensureParentDirectory() {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    this.discardedCount = 0;
+    this.store = new AtomicJsonStore({
+      filePath,
+      defaultValue: { replies: [] },
+      normalize: normalizeDocument,
+      onCorrupt,
+    });
+    this.state = this.store.read();
   }
 
   load() {
-    try {
-      const raw = fs.readFileSync(this.filePath, "utf8");
-      const parsed = JSON.parse(raw);
-      const replies = Array.isArray(parsed?.replies) ? parsed.replies : [];
-      this.state = {
-        replies: replies
-          .map(normalizeDeferredSystemReply)
-          .filter(Boolean)
-          .sort(compareDeferredReplies),
-      };
-    } catch {
-      this.state = { replies: [] };
-    }
+    this.state = this.store.read();
+    return this.state;
+  }
+
+  /** Overwrites the file with `this.state`. Prefer `enqueue`/`drainForSender`:
+   *  this writes whatever was last loaded, which goes stale as soon as another
+   *  process touches the queue. */
+  save() {
+    this.state = this.store.write(this.state);
   }
 
   /**
@@ -55,13 +55,12 @@ class DeferredSystemReplyStore {
    * couple queue maintenance to whichever code path happened to read the file.
    */
   pruneExpired(nowMs = Date.now()) {
-    this.load();
-    const before = this.state.replies.length;
-    this.state.replies = this.state.replies.filter((reply) => !this.isExpired(reply, nowMs));
-    const removed = before - this.state.replies.length;
-    if (removed) {
-      this.save();
-    }
+    let removed = 0;
+    this.state = this.store.updateIfChanged((current) => {
+      const kept = current.replies.filter((reply) => !this.isExpired(reply, nowMs));
+      removed = current.replies.length - kept.length;
+      return { replies: kept };
+    });
     return removed;
   }
 
@@ -76,19 +75,14 @@ class DeferredSystemReplyStore {
     return nowMs - createdAtMs > this.maxAgeMs;
   }
 
-  save() {
-    fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2));
-  }
-
   enqueue(reply) {
-    this.load();
     const normalized = normalizeDeferredSystemReply(reply);
     if (!normalized) {
       throw new Error("invalid deferred system reply");
     }
-    this.state.replies.push(normalized);
-    this.state.replies.sort(compareDeferredReplies);
-    this.save();
+    this.state = this.store.update((current) => ({
+      replies: [...current.replies, normalized].sort(compareDeferredReplies),
+    }));
     return normalized;
   }
 
@@ -108,34 +102,50 @@ class DeferredSystemReplyStore {
    * (including to 0) so a previous drain cannot be mistaken for this one.
    */
   drainForSender(accountId, senderId, nowMs = Date.now()) {
-    this.load();
     const normalizedAccountId = normalizeText(accountId);
     const normalizedSenderId = normalizeText(senderId);
-    const drained = [];
-    const pending = [];
+    let drained = [];
     let discarded = 0;
 
-    for (const reply of this.state.replies) {
-      if (reply.accountId !== normalizedAccountId || reply.senderId !== normalizedSenderId) {
-        pending.push(reply);
-        continue;
+    this.state = this.store.updateIfChanged((current) => {
+      const pending = [];
+      const collected = [];
+      let dropped = 0;
+
+      for (const reply of current.replies) {
+        if (reply.accountId !== normalizedAccountId || reply.senderId !== normalizedSenderId) {
+          pending.push(reply);
+          continue;
+        }
+        if (this.isExpired(reply, nowMs)) {
+          dropped += 1;
+          continue;
+        }
+        collected.push(reply);
       }
-      if (this.isExpired(reply, nowMs)) {
-        discarded += 1;
-        continue;
-      }
-      drained.push(reply);
-    }
+
+      // Assigned, never appended: `update` re-runs the mutator against fresh data
+      // when the file changed underneath it (see AtomicJsonStore#_mutate), and a
+      // `push` into a captured array would report every batch twice.
+      drained = collected;
+      discarded = dropped;
+      return { replies: pending };
+    });
 
     this.discardedCount = discarded;
 
-    if (drained.length || discarded) {
-      this.state.replies = pending;
-      this.save();
-    }
-
     return drained;
   }
+}
+
+function normalizeDocument(parsed) {
+  const replies = Array.isArray(parsed?.replies) ? parsed.replies : [];
+  return {
+    replies: replies
+      .map(normalizeDeferredSystemReply)
+      .filter(Boolean)
+      .sort(compareDeferredReplies),
+  };
 }
 
 function normalizeDeferredSystemReply(reply) {

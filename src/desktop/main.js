@@ -6,9 +6,11 @@ const { pathToFileURL } = require("url");
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } = require("electron");
 const dotenv = require("dotenv");
 const { rasterizeBrandIcon } = require("./brand-icon");
+const { createTrustedHandle, hardenWindow } = require("./ipc-trust");
 
 const { CheckinConfigStore, resolveDefaultCheckinRange, listCheckinPresets, resolveCheckinPreset, CUSTOM_PRESET_ID } = require("../core/checkin-config-store");
 const { ComponentLogger, queryLogs } = require("../core/component-logger");
+const { createCorruptionReporter } = require("../core/atomic-json-store");
 const { readConfig } = require("../core/config");
 const { DesktopStateStore, DESIRED_STATES } = require("../core/desktop-state-store");
 const { PersonaPackStore } = require("../core/persona-pack-store");
@@ -58,13 +60,19 @@ const stateDir = config.stateDir || path.join(os.homedir(), ".cyberboss");
 prepareElectronWorkingDirectory(stateDir);
 const logDir = path.join(stateDir, "logs");
 const logger = new ComponentLogger({ logDir, component: "desktop" });
+// The one URL the control center is allowed to be. Used both as the IPC origin
+// allowlist (see ipc-trust.js) and as the navigation target.
+const RENDERER_URL = pathToFileURL(path.join(__dirname, "renderer", "index.html")).href;
 const stateStore = new DesktopStateStore({
   stateDir,
   onCorrupt: () => logger.error("desktop_state.corrupt", { category: "corrupt-data" }),
 });
 const planStore = new SupervisionPlanStore({ stateDir });
 const recordsService = new RecordsService({ stateDir });
-const checkinConfig = new CheckinConfigStore({ filePath: config.checkinConfigFile });
+const checkinConfig = new CheckinConfigStore({
+  filePath: config.checkinConfigFile,
+  onCorrupt: createCorruptionReporter(logger),
+});
 const personaPackStore = new PersonaPackStore({
   stateDir,
   filePath: config.personaPackFile,
@@ -235,7 +243,13 @@ function createMainWindow() {
       mainWindow.hide();
     }
   });
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Deny navigation, webviews, popups and every permission request. The window
+  // exists to render one local file; anything else is a defect or an attack.
+  hardenWindow({
+    window: mainWindow,
+    session: mainWindow.webContents.session,
+    onDenied: (kind, detail) => logger.warn("desktop.guard_denied", { kind, detail: String(detail || "").slice(0, 200) }),
+  });
 }
 
 function createTray() {
@@ -296,36 +310,45 @@ function showMainWindow() {
 }
 
 function registerIpc() {
+  // Every channel below is wrapped by the same trust check. Registering them
+  // through `handle` instead of `ipcMain.handle` means a future handler cannot
+  // be added without one — the omission would be a missing call, not a missing
+  // `if`.
+  const handle = createTrustedHandle({
+    ipcMain,
+    getMainWindow: () => mainWindow,
+    rendererUrl: RENDERER_URL,
+  });
   registerModelSettingsIpc({
     ipcMain,
     service: modelSettingsService,
     getMainWindow: () => mainWindow,
-    rendererUrl: pathToFileURL(path.join(__dirname, "renderer", "index.html")).href,
+    rendererUrl: RENDERER_URL,
     onMutation: () => { updateTrayMenu(); publishSnapshot(); },
   });
-  ipcMain.handle("desktop:get-snapshot", () => buildSnapshot());
-  ipcMain.handle("desktop:set-state", (_event, desiredState) => applyDesiredState(desiredState));
-  ipcMain.handle("desktop:retry", async () => { await supervisor.retry(); return buildSnapshot(); });
-  ipcMain.handle("desktop:check-codebuddy", async () => checkCodeBuddyEnvironment());
-  ipcMain.handle("desktop:start-wechat-login", () => startWeixinLogin());
-  ipcMain.handle("desktop:wechat-login-status", () => weixinLoginRunner.snapshot());
-  ipcMain.handle("desktop:cancel-wechat-login", () => cancelWeixinLogin());
-  ipcMain.handle("desktop:refresh-onboarding", () => buildSnapshot());
-  ipcMain.handle("desktop:update-settings", (_event, patch) => updateSettings(patch));
-  ipcMain.handle("desktop:create-checkpoint", (_event, payload = {}) => createCheckpointFromUi(payload));
-  ipcMain.handle("desktop:run-checkin", () => runCheckinFromUi());
-  ipcMain.handle("desktop:set-checkin-config", (_event, payload = {}) => setCheckinConfigFromUi(payload));
-  ipcMain.handle("desktop:list-diary", (_event, options) => recordsService.listDiary(options));
-  ipcMain.handle("desktop:list-reports", () => recordsService.listReports());
-  ipcMain.handle("desktop:backfill", (_event, action) => {
+  handle("desktop:get-snapshot", () => buildSnapshot());
+  handle("desktop:set-state", (_event, desiredState) => applyDesiredState(desiredState));
+  handle("desktop:retry", async () => { await supervisor.retry(); return buildSnapshot(); });
+  handle("desktop:check-codebuddy", async () => checkCodeBuddyEnvironment());
+  handle("desktop:start-wechat-login", () => startWeixinLogin());
+  handle("desktop:wechat-login-status", () => weixinLoginRunner.snapshot());
+  handle("desktop:cancel-wechat-login", () => cancelWeixinLogin());
+  handle("desktop:refresh-onboarding", () => buildSnapshot());
+  handle("desktop:update-settings", (_event, patch) => updateSettings(patch));
+  handle("desktop:create-checkpoint", (_event, payload = {}) => createCheckpointFromUi(payload));
+  handle("desktop:run-checkin", () => runCheckinFromUi());
+  handle("desktop:set-checkin-config", (_event, payload = {}) => setCheckinConfigFromUi(payload));
+  handle("desktop:list-diary", (_event, options) => recordsService.listDiary(options));
+  handle("desktop:list-reports", () => recordsService.listReports());
+  handle("desktop:backfill", (_event, action) => {
     if (action === "pause") reportScheduler.pauseBackfill();
     if (action === "resume") reportScheduler.resumeBackfill();
     return buildSnapshot();
   });
-  ipcMain.handle("desktop:retry-report", (_event, date) => reportScheduler.retry(String(date || "")));
-  ipcMain.handle("desktop:list-logs", (_event, options) => queryLogs({ logDir, ...sanitizeLogOptions(options) }));
-  ipcMain.handle("desktop:sync-zhijiantime", async () => { await zhijiantimeSync.sync(); return buildSnapshot(); });
-  ipcMain.handle("desktop:authorize-zhijiantime", async (_event, token) => {
+  handle("desktop:retry-report", (_event, date) => reportScheduler.retry(String(date || "")));
+  handle("desktop:list-logs", (_event, options) => queryLogs({ logDir, ...sanitizeLogOptions(options) }));
+  handle("desktop:sync-zhijiantime", async () => { await zhijiantimeSync.sync(); return buildSnapshot(); });
+  handle("desktop:authorize-zhijiantime", async (_event, token) => {
     try {
       await zhijiantimeClient.reauthorize(String(token || ""));
       await zhijiantimeSync.sync();
@@ -334,9 +357,9 @@ function registerIpc() {
       return { authorized: false, error: error.message || "指尖时光授权失败。", snapshot: buildSnapshot() };
     }
   });
-  ipcMain.handle("desktop:update-checkpoint", (_event, id, patch) => updateCheckpoint(id, patch));
-  ipcMain.handle("desktop:list-persona-packs", () => personaPackStore.snapshot());
-  ipcMain.handle("desktop:set-persona-pack", (_event, id) => {
+  handle("desktop:update-checkpoint", (_event, id, patch) => updateCheckpoint(id, patch));
+  handle("desktop:list-persona-packs", () => personaPackStore.snapshot());
+  handle("desktop:set-persona-pack", (_event, id) => {
     try {
       personaPackStore.setActiveId(id);
       return { ok: true, error: "", personaPack: personaPackStore.snapshot() };
@@ -348,12 +371,12 @@ function registerIpc() {
       };
     }
   });
-  ipcMain.handle("desktop:open-record", (_event, targetPath) => openValidatedPath(targetPath));
-  ipcMain.handle("desktop:record-preview", (_event, targetPath) => readRecordPreview(targetPath));
-  ipcMain.handle("desktop:open-data-folder", () => shell.openPath(stateDir));
-  ipcMain.handle("desktop:create-backup", (_event, kind) => createBackupFromUi(kind));
-  ipcMain.handle("desktop:restore-backup", () => restoreBackupFromUi());
-  ipcMain.handle("desktop:exit", () => requestExit());
+  handle("desktop:open-record", (_event, targetPath) => openValidatedPath(targetPath));
+  handle("desktop:record-preview", (_event, targetPath) => readRecordPreview(targetPath));
+  handle("desktop:open-data-folder", () => shell.openPath(stateDir));
+  handle("desktop:create-backup", (_event, kind) => createBackupFromUi(kind));
+  handle("desktop:restore-backup", () => restoreBackupFromUi());
+  handle("desktop:exit", () => requestExit());
 }
 
 async function applyDesiredState(desiredState) {

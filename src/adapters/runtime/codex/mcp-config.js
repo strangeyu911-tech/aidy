@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const { listProjectToolNames } = require("../../../tools/tool-host");
+const { listAutoApprovedProjectToolNames } = require("../../../tools/tool-host");
 const { resolveZhijiantimePowerShellModulePath } = require("../../../integrations/zhijiantime/client");
 
 function resolveCodexProjectToolMcpServerConfig({ cyberbossHome = "" } = {}) {
@@ -15,7 +15,7 @@ function resolveCodexProjectToolMcpServerConfig({ cyberbossHome = "" } = {}) {
     name: "cyberboss_tools",
     command: process.execPath,
     args: [scriptPath, "tool-mcp-server", "--runtime-id", "codex"],
-    autoApproveTools: listProjectToolNames(),
+    autoApproveTools: listAutoApprovedProjectToolNames(),
   };
 }
 
@@ -100,7 +100,7 @@ function buildCodexMcpConfigArgs(mcpServerConfig) {
     const autoApproveTools = Array.isArray(config.autoApproveTools)
       ? config.autoApproveTools
       : name === "cyberboss_tools"
-        ? listProjectToolNames()
+        ? listAutoApprovedProjectToolNames()
         : [];
     for (const toolName of autoApproveTools) {
       const normalizedToolName = normalizeNonEmptyString(toolName);

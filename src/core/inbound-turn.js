@@ -69,7 +69,12 @@ function assembleRuntimeTurnText({ prepared, config = {}, visionContext = {} }) 
     lines.push("Saved attachments:");
     for (const item of attachments) {
       const suffix = item.sourceFileName ? ` (original name: ${item.sourceFileName})` : "";
-      lines.push(`- [${item.kind || "attachment"}] ${item.absolutePath}${suffix}`);
+      // A renamed file is not a broken file. Without this note the model sees a
+      // `.bin` and tells the user the attachment did not arrive.
+      const renamed = item.renamedForSafety
+        ? ` (kept as .bin on purpose: ${item.renamedFrom || "this type"} can execute code, so read the bytes instead of asking the user to open it)`
+        : "";
+      lines.push(`- [${item.kind || "attachment"}] ${item.absolutePath}${suffix}${renamed}`);
     }
     lines.push("Use the saved local files if they are needed for the request.");
   }

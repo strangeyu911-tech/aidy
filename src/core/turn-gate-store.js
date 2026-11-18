@@ -1,12 +1,23 @@
 const TURN_GATE_TTL_MS = 10 * 60 * 1000;
 
 class TurnGateStore {
-  constructor({ turnGateTtlMs = TURN_GATE_TTL_MS } = {}) {
+  constructor({ turnGateTtlMs = TURN_GATE_TTL_MS, onExpire = null } = {}) {
     this.scopeByThreadId = new Map();
     this.pendingScopeKeys = new Set();
     // scopeKey -> epoch ms when the pending turn began, used for TTL expiry.
     this.scopeStartedAt = new Map();
+    // scopeKey -> { bindingKey, workspaceRoot }. Kept so an expiry callback can
+    // act on the real scope (stop typing, flush the queued message) without
+    // re-parsing a key whose separator may also appear inside a Windows path.
+    this.scopeMeta = new Map();
     this.turnGateTtlMs = turnGateTtlMs;
+    /**
+     * Called when a scope is released by the TTL rather than by the turn
+     * finishing. Without a listener the release still happens; the host just
+     * cannot react (flush the queued message, stop the typing indicator, mark
+     * the UI yellow).
+     */
+    this.onExpire = typeof onExpire === "function" ? onExpire : null;
   }
 
   begin(bindingKey, workspaceRoot) {
@@ -16,6 +27,10 @@ class TurnGateStore {
     }
     this.pendingScopeKeys.add(scopeKey);
     this.scopeStartedAt.set(scopeKey, Date.now());
+    this.scopeMeta.set(scopeKey, {
+      bindingKey: normalizeText(bindingKey),
+      workspaceRoot: normalizeText(workspaceRoot),
+    });
     return scopeKey;
   }
 
@@ -35,6 +50,10 @@ class TurnGateStore {
     }
     this.pendingScopeKeys.delete(scopeKey);
     this.scopeStartedAt.delete(scopeKey);
+    this.scopeMeta.delete(scopeKey);
+    for (const [threadId, boundScope] of this.scopeByThreadId) {
+      if (boundScope === scopeKey) this.scopeByThreadId.delete(threadId);
+    }
   }
 
   releaseThread(threadId) {
@@ -46,34 +65,89 @@ class TurnGateStore {
     if (scopeKey) {
       this.pendingScopeKeys.delete(scopeKey);
       this.scopeStartedAt.delete(scopeKey);
+      this.scopeMeta.delete(scopeKey);
       this.scopeByThreadId.delete(normalizedThreadId);
     }
   }
 
+  /**
+   * Whether a turn is currently in flight for this scope.
+   *
+   * Lazy expiry: if the recorded turn is older than the TTL it is released here
+   * and the answer is "not pending". This matters because the gate is the only
+   * thing blocking new inbound messages — a turn whose terminal event was lost
+   * (runtime crash, dropped SSE frame, killed app-server) would otherwise keep
+   * the scope blocked forever, and the user would see a bot that reads messages
+   * and never answers. Expiring on read means the very next message recovers the
+   * scope instead of requiring a restart (P0-09).
+   */
   isPending(bindingKey, workspaceRoot) {
     const scopeKey = buildTurnScopeKey(bindingKey, workspaceRoot);
-    return scopeKey ? this.pendingScopeKeys.has(scopeKey) : false;
+    if (!scopeKey || !this.pendingScopeKeys.has(scopeKey)) {
+      return false;
+    }
+    if (this.expireScopeIfStale(scopeKey, Date.now())) {
+      return false;
+    }
+    return true;
   }
 
-  // Release pending scopes that have been held longer than the TTL. Returns the list
-  // of released scope keys. For every released scope, `onExpire` (a callback or logger)
-  // is invoked with the event code TURN_GATE_TIMEOUT so the desktop layer can surface
-  // "Aidy stopped replying" diagnostics and recover without a full restart.
-  expireStale({ now = Date.now(), onExpire } = {}) {
+  /**
+   * Release `scopeKey` when its turn has outlived the TTL.
+   * Returns true when it was released.
+   */
+  expireScopeIfStale(scopeKey, now = Date.now(), onExpire = null) {
+    if (!this.pendingScopeKeys.has(scopeKey)) {
+      return false;
+    }
+    const startedAt = this.scopeStartedAt.get(scopeKey);
+    if (startedAt === undefined) {
+      // A pending key without a start time cannot be aged; treat it as stale
+      // rather than letting it block the scope indefinitely.
+      this.releaseScopeKey(scopeKey, { startedAt: 0, now, onExpire });
+      return true;
+    }
+    if (now - startedAt <= this.turnGateTtlMs) {
+      return false;
+    }
+    this.releaseScopeKey(scopeKey, { startedAt, now, onExpire });
+    return true;
+  }
+
+  releaseScopeKey(scopeKey, { startedAt = 0, now = Date.now(), onExpire = null } = {}) {
+    const meta = this.scopeMeta.get(scopeKey) || {};
+    this.pendingScopeKeys.delete(scopeKey);
+    this.scopeStartedAt.delete(scopeKey);
+    this.scopeMeta.delete(scopeKey);
+    for (const [threadId, boundScope] of this.scopeByThreadId) {
+      if (boundScope === scopeKey) this.scopeByThreadId.delete(threadId);
+    }
+    const notify = onExpire || this.onExpire;
+    if (typeof notify === "function") {
+      notify({
+        code: "TURN_GATE_TIMEOUT",
+        scopeKey,
+        bindingKey: meta.bindingKey || "",
+        workspaceRoot: meta.workspaceRoot || "",
+        startedAt,
+        expiredAt: now,
+      });
+    }
+  }
+
+  /**
+   * Release every scope that has been held longer than the TTL.
+   *
+   * Prefer this over `isPending` when the caller wants a heartbeat: `isPending`
+   * only ages the scope it is asked about, so a scope nobody asks about (because
+   * the turn died and no new message arrived) would never be cleaned up and the
+   * diagnostic counters would keep lying.
+   */
+  expireStale({ now = Date.now(), onExpire = null } = {}) {
     const released = [];
     for (const scopeKey of [...this.pendingScopeKeys]) {
-      const startedAt = this.scopeStartedAt.get(scopeKey);
-      if (startedAt === undefined) continue;
-      if (now - startedAt > this.turnGateTtlMs) {
+      if (this.expireScopeIfStale(scopeKey, now, onExpire)) {
         released.push(scopeKey);
-        this.pendingScopeKeys.delete(scopeKey);
-        this.scopeStartedAt.delete(scopeKey);
-        for (const [threadId, boundScope] of this.scopeByThreadId) {
-          if (boundScope === scopeKey) this.scopeByThreadId.delete(threadId);
-        }
-        if (typeof onExpire === "function") {
-          onExpire({ code: "TURN_GATE_TIMEOUT", scopeKey, startedAt, expiredAt: now });
-        }
       }
     }
     return released;

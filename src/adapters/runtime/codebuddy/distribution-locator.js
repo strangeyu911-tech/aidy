@@ -5,7 +5,12 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 
 const MAX_OUTPUT_BYTES = 64 * 1024;
-const PROBE_TIMEOUT_MS = 10_000;
+// `codebuddy --help` was measured at 6.7–8.9s on an idle machine, so a 10s
+// budget meant a busy machine reported a perfectly installed CLI as missing —
+// which surfaced as CODEBUDDY_BINARY_NOT_FOUND and sent users reinstalling.
+// This is a one-off startup probe, so waiting longer costs nothing when the CLI
+// is healthy (it still returns in ~7s) and only matters when it is not.
+const PROBE_TIMEOUT_MS = 30_000;
 const WINDOWS_UNINSTALL_KEYS = Object.freeze([
   "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
   "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",

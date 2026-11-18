@@ -9,6 +9,10 @@ const { CodeBuddyClient } = require("./client");
 const { locateCodeBuddyDistribution } = require("./distribution-locator");
 const { CodeBuddyProcessHost } = require("./process-host");
 const {
+  readCredentialEvidence,
+  summarizeCredentialEvidence,
+} = require("./credential-diagnostics");
+const {
   mapCodeBuddyFailure,
   mapCodeBuddyNotification,
   normalizeCodeBuddyUsage,
@@ -26,6 +30,11 @@ const {
 } = require("../shared/action-evidence");
 const { buildOpeningTurnText } = require("../shared-instructions");
 
+// One credential-evidence record per minute per adapter instance: enough to
+// capture the transition, not enough to fill the log while a broken credential
+// is being retried turn after turn.
+const CREDENTIAL_EVIDENCE_THROTTLE_MS = 60_000;
+
 function createCodeBuddyRuntimeAdapter({
   config = {},
   profile,
@@ -34,6 +43,7 @@ function createCodeBuddyRuntimeAdapter({
   locateDistribution = locateCodeBuddyDistribution,
   processHostFactory = (options) => new CodeBuddyProcessHost(options),
   clientFactory = (options) => new CodeBuddyClient(options),
+  readCredentialEvidenceImpl = readCredentialEvidence,
   projectToolHost = null,
 } = {}) {
   const normalizedProfile = requireCodeBuddyProfile(profile);
@@ -129,6 +139,36 @@ function createCodeBuddyRuntimeAdapter({
     };
   }
 
+  // The CLI knows *why* it cannot reach the account (`route`, `policy`,
+  // `receiverOutcome`, `wholeFileProtectionReady`, `hasAccessToken`) and writes
+  // it to its own log. Until now that knowledge died there: diagnosing a dead
+  // engine meant digging through ~/.codebuddy/logs by hand. Every failure path
+  // below now records the same five fields in Aidy's log, so the answer is one
+  // grep away. Evidence collection is strictly best-effort — a diagnostic that
+  // can break the runtime is worse than no diagnostic.
+  //
+  // `verifyLiveIdentity` runs before every turn, so an unreadable credential would
+  // otherwise re-read the CLI log on each attempt and bury the first record —
+  // the only one that still describes the transition — under duplicates.
+  let lastCredentialEvidenceAt = 0;
+  function reportCredentialEvidence(stage, error = null) {
+    const now = Date.now();
+    if (now - lastCredentialEvidenceAt < CREDENTIAL_EVIDENCE_THROTTLE_MS) return null;
+    let evidence = null;
+    try {
+      evidence = summarizeCredentialEvidence(readCredentialEvidenceImpl({ workspaceRoot: defaultWorkspaceRoot }));
+    } catch {
+      return null;
+    }
+    lastCredentialEvidenceAt = now;
+    logDiagnostic("runtime.credential.evidence", diagnosticContext("", {
+      phase: stage,
+      ...evidence,
+      ...(normalizeText(error?.code) ? { errorCode: normalizeText(error?.code) } : {}),
+    }));
+    return evidence;
+  }
+
   async function ensureTransportConnected(signal, turnCorrelation = "") {
     if (!client || typeof client.isConnected !== "function" || client.isConnected()) return;
     logDiagnostic("runtime.transport.reconnect.started", diagnosticContext(turnCorrelation, {
@@ -153,10 +193,37 @@ function createCodeBuddyRuntimeAdapter({
 
   async function verifyLiveIdentity(signal) {
     const fingerprint = normalizeIdentity(await client.getIdentityFingerprint({ signal }));
-    if (!fingerprint || (expectedIdentity && fingerprint !== expectedIdentity)) {
-      try { await Promise.resolve(profileStore?.markRuntimeProfilesUnverified?.("codebuddy", "account_identity_changed")); } catch {}
-      throw runtimeError("CODEBUDDY_LOGIN_REQUIRED", "The active CodeBuddy login no longer matches this profile.");
+
+    if (!fingerprint) {
+      // `expectedIdentity` is mandatory outside discovery mode — the constructor
+      // refuses to build an adapter without it — so an empty live identity can
+      // never mean "a different account is signed in". It means the gateway
+      // could not read an identity at all: the credential is undecryptable, the
+      // account list came back empty, or the login is simply gone.
+      //
+      // That is *absence of evidence about who is logged in*, and the one thing
+      // it must never do is invalidate a profile. Conflating the two is exactly
+      // how a WorkBuddy credential-encryption change turned into "Aidy lost its
+      // engine": the uid never changed, but every profile was wiped and
+      // `activeProfileId` was cleared, so nothing could recover without a
+      // re-verify that would also fail. A temporary read failure is not an
+      // identity change, and it is not the user's fault.
+      const evidence = reportCredentialEvidence("identity_verify");
+      throw withCredentialEvidence(runtimeError(
+        "CREDENTIAL_UNAVAILABLE",
+        "The CodeBuddy gateway could not read the signed-in account. The stored profile is kept unchanged.",
+      ), evidence);
     }
+
+    if (expectedIdentity && fingerprint !== expectedIdentity) {
+      // A live identity that differs from the stored one *is* evidence: a
+      // different account is signed in now. This is the only case where wiping
+      // the runtime's profiles is the right answer.
+      try { await Promise.resolve(profileStore?.markRuntimeProfilesUnverified?.("codebuddy", "account_identity_changed")); } catch {}
+      const mismatch = runtimeError("CODEBUDDY_LOGIN_REQUIRED", "The active CodeBuddy login no longer matches this profile.");
+      throw withCredentialEvidence(mismatch, reportCredentialEvidence("identity_mismatch", mismatch));
+    }
+
     liveIdentity = fingerprint;
     return fingerprint;
   }
@@ -177,23 +244,31 @@ function createCodeBuddyRuntimeAdapter({
         stateDir,
         cyberbossHome: config.cyberbossHome,
       });
-      const started = await host.start({
-        distribution,
-        workspaceRoot: defaultWorkspaceRoot,
-        servicePassword,
-        ...(discoveryOnly ? {} : { model: normalizedProfile.modelId }),
-        mcpServers,
-        allowedTools: capabilityMode === "developer"
-          ? (Array.isArray(config.codebuddyAllowedTools) ? config.codebuddyAllowedTools : null)
-          : supervisorAllowedTools,
-        // Supervisor mode intentionally blocks tool use, so let the managed
-        // process resolve that itself instead of asking and waiting. The
-        // interactive approval round trip is what previously wedged the channel:
-        // a dropped permission response left the run in `waiting_for_permission`
-        // and every later prompt was parked in a queue forever. Developer mode
-        // keeps asking, because the control center is meant to answer.
-        permissionMode: capabilityMode === "developer" ? "default" : "dontAsk",
-      });
+      let started;
+      try {
+        started = await host.start({
+          distribution,
+          workspaceRoot: defaultWorkspaceRoot,
+          servicePassword,
+          ...(discoveryOnly ? {} : { model: normalizedProfile.modelId }),
+          mcpServers,
+          allowedTools: capabilityMode === "developer"
+            ? (Array.isArray(config.codebuddyAllowedTools) ? config.codebuddyAllowedTools : null)
+            : supervisorAllowedTools,
+          // Supervisor mode intentionally blocks tool use, so let the managed
+          // process resolve that itself instead of asking and waiting. The
+          // interactive approval round trip is what previously wedged the channel:
+          // a dropped permission response left the run in `waiting_for_permission`
+          // and every later prompt was parked in a queue forever. Developer mode
+          // keeps asking, because the control center is meant to answer.
+          permissionMode: capabilityMode === "developer" ? "default" : "dontAsk",
+        });
+      } catch (error) {
+        // A managed CLI that dies before readiness is the *other* face of a
+        // credential it could not decrypt. Record what it said before it went.
+        reportCredentialEvidence("managed_start", error);
+        throw error;
+      }
       client = clientFactory({
         endpoint: started.endpoint,
         // Normally the vault password; only when the managed CLI rejected it
@@ -880,6 +955,19 @@ function sanitizeHealth(value) {
 function publicErrorText(error) {
   const code = normalizeText(error?.code) || "CODEBUDDY_TURN_FAILED";
   return `CodeBuddy turn failed. [${code}]`;
+}
+
+// Attaches the gateway's own credential state to the error it explains. Kept
+// non-enumerable so a later `JSON.stringify(error)` cannot turn a diagnostic
+// into an unbounded payload, and so the CLI's stderr contract is unchanged.
+function withCredentialEvidence(error, evidence) {
+  if (!evidence || typeof error !== "object" || error === null) return error;
+  try {
+    Object.defineProperty(error, "credentialEvidence", { value: evidence, enumerable: false });
+  } catch {
+    // A frozen error simply goes without the attachment.
+  }
+  return error;
 }
 
 function normalizeIdentity(value) {

@@ -24,6 +24,29 @@ let wechatLoginPollTimer = null;
 let renderedQrUrl = "";
 const WECHAT_LOGIN_POLL_MS = 2_000;
 
+// Mirrors SUPERVISION_OUTCOME_LABELS in src/core/supervision-outcomes.js.
+// The renderer is sandboxed (contextIsolation + sandbox: true) so it cannot
+// require core modules, and preload cannot either. The duplication is therefore
+// structural; test/supervision-outcome-contract.test.js fails the build if these
+// two lists drift, which is what turns "duplicated" into "safely duplicated".
+const OUTCOME_LABELS = Object.freeze({
+  "": "已记录",
+  queued: "已交给艾迪",
+  deferred_quiet_hours: "已顺延到静默结束",
+  suppressed_quiet: "静默模式已跳过",
+  suppressed_quiet_hours: "静默时段已跳过",
+  stale_quiet_hours: "静默期已过期",
+  pending_activity: "因近期活动跳过",
+  target_unavailable: "未找到送达目标",
+  newer_arrangement: "已按新安排替代",
+  cancelled_by_user: "用户已取消",
+  planning_created: "已并入日程计划",
+  external_rescheduled: "已按外部时间调整",
+  archived: "已归档",
+  not_pending: "状态已变更",
+  service_stopped: "服务已停止",
+});
+
 const COMPATIBILITY_RUNTIME_IDS = Object.freeze(["codex", "claudecode", "codebuddy"]);
 const RUNTIME_DISPLAY_ORDER = Object.freeze({ codebuddy: 0, "builtin-api": 1, codex: 2, claudecode: 3, opencode: 4 });
 const RUNTIME_SETUP_GUIDES = Object.freeze({
@@ -972,8 +995,27 @@ function friendlyUiError(error) {
   if (code === "CODEBUDDY_API_INCOMPATIBLE") {
     return "当前 WorkBuddy 版本不支持模型发现。请更新后重试，或在高级设置中填写真实模型 ID。";
   }
-  if (code === "CODEBUDDY_MODEL_UNAVAILABLE") {
+  if (code === "CODEBUDDY_MODEL_UNAVAILABLE" || code === "MODEL_UNAVAILABLE") {
     return "所选模型当前不可用。请刷新模型目录并重新选择。";
+  }
+  // API-provider catalog errors (DeepSeek / OpenAI / etc.). These used to fall
+  // through as raw English server messages — or nothing at all — so a rejected
+  // key looked identical to "the button did nothing". Name the likely cause so
+  // the user can act on it instead of clicking refresh again.
+  if (code === "INVALID_CREDENTIALS") {
+    return "供应商拒绝了 API Key。请确认填写的是该供应商的 API 密钥（不是登录密码或网关令牌），且账户可用后再刷新。";
+  }
+  if (code === "QUOTA_EXHAUSTED") {
+    return "供应商账户余额或额度不足，无法读取模型列表。请充值后再刷新。";
+  }
+  if (code === "RATE_LIMITED") {
+    return "供应商暂时限制了请求频率，请稍后再刷新。";
+  }
+  if (code === "MODEL_SERVICE_TIMEOUT") {
+    return "连接供应商模型服务超时，请检查网络后重试。";
+  }
+  if (code === "MODEL_SERVICE_UNAVAILABLE" || code === "INCOMPATIBLE_PROTOCOL") {
+    return "无法从供应商获取模型列表。请检查网络、Base URL 是否正确，然后重试。";
   }
   if (/Credential encryption failed|CREDENTIAL_ENCRYPT_FAILED|DPAPI/i.test(raw)) {
     return "无法安全保存凭据。请使用当前 Windows 用户重新登录后再试。";
@@ -1020,11 +1062,23 @@ async function refreshProfileModels() {
     loadedModels = result.models || [];
     renderProfileFields();
     renderModelOptions();
-    setProfileResult(result.stale ? "只取得旧目录，不能用于激活。请检查连接后重试。" : `已从 WorkBuddy 获取 ${loadedModels.length} 个可用模型。`, result.stale);
+    const sourceLabel = $("#profile-runtime").value === "codebuddy" ? "WorkBuddy" : providerLabel($("#profile-provider").value);
+    setProfileResult(
+      result.stale
+        ? "只取得旧目录，不能用于激活。请检查连接后重试。"
+        : `已从${sourceLabel}获取 ${loadedModels.length} 个可用模型。`,
+      result.stale,
+    );
   } catch (error) {
     setProfileResult(friendlyUiError(error), true);
   } finally {
-    clearSecretInputs();
+    // "Refresh models" must never clear the API Key the user typed. Internally
+    // persistEditor stores it in the vault so the catalog request can use it,
+    // but that is an implementation detail the user never asked for. Wiping the
+    // field here made them believe the key was thrown away — and on a failed
+    // refresh (bad key, network) it left them unable to even check or correct
+    // it. Saving and reopening the editor clears it and reloads from the vault;
+    // this action has no reason to touch it at all.
     button.disabled = false;
   }
 }
@@ -1409,6 +1463,6 @@ function showToast(text) {
 function hideToast() { clearTimeout(undoTimer); $("#toast").classList.add("hidden"); previousMode = null; }
 function formatDateTime(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date); }
 function sourceLabel(source) { return ({ conversation: "对话安排", context: "情境推断", zhijiantime: "指尖时光", system_report: "系统报表", random: "随机查岗" })[source] || source; }
-function outcomeLabel(outcome) { return ({ suppressed_quiet: "静默期已归档", queued: "已执行", pending_activity: "因近期活动跳过", cancelled_by_user: "用户已取消", newer_arrangement: "已按新安排替代" })[outcome] || outcome || "已记录"; }
+function outcomeLabel(outcome) { return OUTCOME_LABELS[outcome] || outcome || OUTCOME_LABELS[""]; }
 function reportStatusLabel(status) { return ({ generated: "已生成", pending: "等待生成", running: "正在生成", failed: "生成失败", paused: "已暂停" })[status] || status || "未知状态"; }
 function escapeHtml(value) { return String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char]); }

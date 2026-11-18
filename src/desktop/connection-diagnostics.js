@@ -5,7 +5,7 @@ const WECHAT_CAPABILITIES = new Set(["bridge", "wechat"]);
 function createConnectionDiagnostic(error, { now = () => new Date() } = {}) {
   const code = normalizeText(error?.code) || "PROCESS_ERROR";
   const capability = normalizeText(error?.capability) || "runtime";
-  const known = knownDiagnostic(code, capability);
+  const known = knownDiagnostic(code, capability, error);
   const suppliedRepair = normalizeText(error?.repairAction);
   const suppliedSummary = normalizeText(error?.summary || error?.message);
   return {
@@ -20,7 +20,7 @@ function createConnectionDiagnostic(error, { now = () => new Date() } = {}) {
   };
 }
 
-function knownDiagnostic(code, capability) {
+function knownDiagnostic(code, capability, error = null) {
   switch (code) {
     case "WECHAT_LOGIN_REQUIRED":
       return configuration("微信登录信息不可用。", "点击“连接微信”，重新扫码登录。", "wechat_login");
@@ -51,6 +51,44 @@ function knownDiagnostic(code, capability) {
         return processDiagnostic("微信连接服务连续退出，艾迪已暂停自动重试。", "请先查看最近日志中的诊断代码，再完全退出并重新启动艾迪。", "inspect_logs");
       }
       return null;
+    case "NO_ACTIVE_ENGINE":
+    case "PROFILE_NOT_VERIFIED":
+    case "PROFILE_RUNTIME_MISMATCH": {
+      // Two situations collapse into "no engine", with two different fixes.
+      // Asking the user to add a profile they already added — or to re-verify a
+      // profile whose only problem was that the gateway could not read its
+      // credential — is how this used to send people in circles.
+      const invalidated = Number(error?.invalidatedProfileCount) || 0;
+      if (invalidated > 0) {
+        const reasons = Array.isArray(error?.verificationErrors) ? error.verificationErrors : [];
+        if (reasons.includes("account_identity_changed")) {
+          return configuration(
+            "已配置的模型被判定为失效，需要重新验证。",
+            "打开“模型设置”，重新验证并激活配置。如果一验证就失败，请看下一条“读不到登录凭据”的说明。",
+            "inspect_logs",
+          );
+        }
+        return configuration(
+          "已配置的模型还没有通过验证。",
+          "打开“模型设置”，重新验证并激活配置。",
+          "inspect_logs",
+        );
+      }
+      return configuration(
+        "还没有可用的模型配置。",
+        "打开“模型设置”，添加并验证一个模型配置。",
+        "inspect_logs",
+      );
+    }
+    case "CREDENTIAL_UNAVAILABLE":
+      // Deliberately explicit that the usual reflexes do not work here: this
+      // state was misdiagnosed for two days as an expired login, and "re-login /
+      // re-scan / restart in a different order" were all tried and all failed.
+      return configuration(
+        "艾迪读不到 CodeBuddy 的登录凭据，模型服务无法启动。",
+        "重登、重扫码、换启动顺序都修不好这一条：新版 WorkBuddy 桌面端把凭据做了字段级加密，解密密钥只交给它自己启动的进程。可先在“模型设置”里改用 API Key 配置，或等适配版本。",
+        "inspect_logs",
+      );
     default:
       return null;
   }

@@ -2,18 +2,48 @@ const crypto = require("crypto");
 const fs = require("fs/promises");
 const path = require("path");
 
+const {
+  DEFAULT_MAX_ATTACHMENT_BYTES,
+  applyAttachmentExtensionPolicy,
+  buildMediaOriginPolicy,
+  evaluateDownloadUrl,
+} = require("../../../services/inbound-media-policy");
+const { createSafeLookup, requestMedia } = require("../../../services/media-http-client");
+
 const DEFAULT_INBOX_DIR = "inbox";
 const MAX_FILE_NAME_LENGTH = 120;
+/**
+ * Windows device names are special regardless of extension: `CON.txt` is still
+ * the console. Prefixing keeps the write from targeting a device.
+ */
+const WINDOWS_RESERVED_STEMS = new Set([
+  "con", "prn", "aux", "nul",
+  "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+  "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+]);
 
 async function persistIncomingWeixinAttachments({
   attachments,
   stateDir,
   cdnBaseUrl,
+  extraOrigins = [],
+  maxBytes = DEFAULT_MAX_ATTACHMENT_BYTES,
   messageId = "",
   receivedAt = "",
+  // Injected in tests so the naming/persistence path can be exercised without a
+  // socket. Production always uses the real transport.
+  request = requestMedia,
 }) {
   const saved = [];
   const failed = [];
+  const policy = buildMediaOriginPolicy({ cdnBaseUrl, extraOrigins });
+  const effectiveMaxBytes = Number.isFinite(maxBytes) && maxBytes > 0
+    ? maxBytes
+    : DEFAULT_MAX_ATTACHMENT_BYTES;
+  // One pinned resolver per message: the address it approves is the address the
+  // socket connects to, so a host cannot answer "public" and then be reached at
+  // a private address.
+  const lookup = createSafeLookup();
 
   for (const attachment of Array.isArray(attachments) ? attachments : []) {
     try {
@@ -21,6 +51,10 @@ async function persistIncomingWeixinAttachments({
         attachment,
         stateDir,
         cdnBaseUrl,
+        policy,
+        lookup,
+        request,
+        maxBytes: effectiveMaxBytes,
         messageId,
         receivedAt,
       });
@@ -37,15 +71,34 @@ async function persistIncomingWeixinAttachments({
   return { saved, failed };
 }
 
-async function persistSingleAttachment({ attachment, stateDir, cdnBaseUrl, messageId, receivedAt }) {
-  const download = await downloadAttachmentPayload(attachment, cdnBaseUrl);
+async function persistSingleAttachment({
+  attachment,
+  stateDir,
+  cdnBaseUrl,
+  policy,
+  lookup,
+  request,
+  maxBytes,
+  messageId,
+  receivedAt,
+}) {
+  const download = await downloadAttachmentPayload({
+    attachment,
+    policy,
+    cdnBaseUrl,
+    lookup,
+    request,
+    maxBytes,
+  });
   const plaintext = decodeAttachmentPayload(download.bytes, attachment, download.contentType);
-  const fileName = buildTargetFileName({
+  const rawFileName = buildTargetFileName({
     attachment,
     plaintext,
     contentType: download.contentType,
     messageId,
   });
+  const nameVerdict = applyAttachmentExtensionPolicy(rawFileName, { bytes: plaintext });
+  const fileName = nameVerdict.fileName;
   const targetDir = buildInboxDirectory(stateDir, receivedAt);
   const absolutePath = await writeUniqueFile(targetDir, fileName, plaintext);
   const relativePath = path.relative(stateDir, absolutePath).replace(/\\/g, "/");
@@ -63,6 +116,11 @@ async function persistSingleAttachment({ attachment, stateDir, cdnBaseUrl, messa
     absolutePath,
     relativePath,
     sizeBytes: plaintext.length,
+    // Set when the delivered file was renamed for safety: the model is told the
+    // file is binary on purpose so it does not report "the attachment is broken".
+    renamedForSafety: Boolean(nameVerdict.reason),
+    renamedFrom: nameVerdict.renamedFrom || "",
+    renameReason: nameVerdict.reason || "",
   };
 }
 
@@ -79,37 +137,68 @@ function normalizeDateFolder(receivedAt) {
   return date.toISOString().slice(0, 10);
 }
 
-async function downloadAttachmentPayload(attachment, cdnBaseUrl) {
+async function downloadAttachmentPayload({
+  attachment,
+  policy,
+  cdnBaseUrl,
+  maxBytes,
+  lookup,
+  request = requestMedia,
+} = {}) {
   const candidates = buildDownloadCandidates(attachment, cdnBaseUrl);
   if (!candidates.length) {
-    throw new Error("attachment did not include a supported download reference");
+    throw new Error("附件没有可用的下载地址");
   }
 
+  const rejected = [];
+  let attempted = 0;
   let lastError = null;
-  for (const candidate of candidates) {
-    try {
-      const response = await fetch(candidate, {
-        method: "GET",
-        headers: {
-          Accept: "*/*",
-        },
-      });
-      if (!response.ok) {
-        lastError = new Error(`download failed with HTTP ${response.status}`);
-        continue;
-      }
 
-      const arrayBuffer = await response.arrayBuffer();
+  for (const candidate of candidates) {
+    const verdict = evaluateDownloadUrl(candidate, policy);
+    if (!verdict.ok) {
+      // Refused before a socket is opened: this is the SSRF gate, and it is the
+      // only reason a message can influence which host we talk to.
+      rejected.push(verdict);
+      continue;
+    }
+
+    attempted += 1;
+    try {
+      const result = await request({
+        url: verdict.url,
+        maxBytes,
+        // The lookup hook is what closes DNS rebinding: the address it returns
+        // is the address the socket connects to, with no second resolution.
+        lookup,
+      });
       return {
-        bytes: Buffer.from(arrayBuffer),
-        contentType: normalizeContentType(response.headers.get("content-type")),
+        bytes: result.bytes,
+        contentType: normalizeContentType(result.contentType),
       };
     } catch (error) {
       lastError = error;
     }
   }
 
-  throw lastError || new Error("attachment download failed");
+  if (!attempted && rejected.length) {
+    throw new Error(rejected[0].detail);
+  }
+  throw new Error(describeDownloadError(lastError));
+}
+
+/**
+ * Turn a transport error into something a person can act on. The chat reply
+ * quotes this verbatim, so no error codes and no URLs.
+ */
+function describeDownloadError(error) {
+  const code = error?.code || "";
+  if (code === "MEDIA_PRIVATE_ADDRESS") return "附件下载地址指向内网，已拒绝";
+  if (code === "MEDIA_TIMEOUT") return "附件下载超时";
+  if (code === "MEDIA_TOO_LARGE" || code === "MEDIA_REDIRECT" || code === "MEDIA_HTTP_STATUS") {
+    return error.message;
+  }
+  return error instanceof Error ? error.message : "附件下载失败";
 }
 
 function buildDownloadCandidates(attachment, cdnBaseUrl) {
@@ -356,7 +445,14 @@ function sanitizeFileName(value) {
   const parsed = path.parse(String(value || "").trim().replace(/[<>:"/\\|?*\u0000-\u001F]/g, "-"));
   const safeBaseName = parsed.name || "attachment";
   const safeExt = parsed.ext || "";
-  return `${safeBaseName.slice(0, MAX_FILE_NAME_LENGTH)}${safeExt.slice(0, 16)}`;
+  // Trailing dots and spaces are dropped by Windows, so `report. ` and `report`
+  // would collide (and one of them silently wins).
+  const trimmedExt = safeExt.replace(/[. ]+$/, "").slice(0, 16);
+  let stem = safeBaseName.slice(0, MAX_FILE_NAME_LENGTH).replace(/[. ]+$/, "") || "attachment";
+  if (WINDOWS_RESERVED_STEMS.has(stem.toLowerCase())) {
+    stem = `_${stem}`;
+  }
+  return `${stem}${trimmedExt}`;
 }
 
 async function writeUniqueFile(targetDir, fileName, plaintext) {
@@ -389,5 +485,6 @@ function normalizeContentType(value) {
 }
 
 module.exports = {
+  downloadAttachmentPayload,
   persistIncomingWeixinAttachments,
 };

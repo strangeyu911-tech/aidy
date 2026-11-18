@@ -1,69 +1,57 @@
-const fs = require("fs");
-const path = require("path");
+const { AtomicJsonStore } = require("./atomic-json-store");
 
+// Same failure shape as the other queues: an unreadable file used to be reported
+// as an empty queue, and the next enqueue wrote that empty queue back over it.
 class TimelineScreenshotQueueStore {
-  constructor({ filePath }) {
+  constructor({ filePath, onCorrupt = null }) {
     this.filePath = filePath;
-    this.state = { jobs: [] };
-    this.ensureParentDirectory();
-    this.load();
-  }
-
-  ensureParentDirectory() {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    this.store = new AtomicJsonStore({
+      filePath,
+      defaultValue: { jobs: [] },
+      normalize: normalizeDocument,
+      onCorrupt,
+    });
+    this.state = this.store.read();
   }
 
   load() {
-    try {
-      const raw = fs.readFileSync(this.filePath, "utf8");
-      const parsed = JSON.parse(raw);
-      const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
-      this.state = {
-        jobs: jobs
-          .map(normalizeTimelineScreenshotJob)
-          .filter(Boolean)
-          .sort(compareTimelineScreenshotJobs),
-      };
-    } catch {
-      this.state = { jobs: [] };
-    }
+    this.state = this.store.read();
+    return this.state;
   }
 
+  /** Overwrites the file with `this.state`. Prefer `enqueue`/`drainForAccount`:
+   *  this writes whatever was last loaded, which goes stale as soon as another
+   *  process touches the queue. */
   save() {
-    fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2));
+    this.state = this.store.write(this.state);
   }
 
   enqueue(job) {
-    this.load();
     const normalized = normalizeTimelineScreenshotJob(job);
     if (!normalized) {
       throw new Error("invalid timeline screenshot job");
     }
-    this.state.jobs.push(normalized);
-    this.state.jobs.sort(compareTimelineScreenshotJobs);
-    this.save();
+    this.state = this.store.update((current) => ({
+      jobs: [...current.jobs, normalized].sort(compareTimelineScreenshotJobs),
+    }));
     return normalized;
   }
 
   drainForAccount(accountId) {
-    this.load();
     const normalizedAccountId = normalizeText(accountId);
-    const drained = [];
-    const pending = [];
-
-    for (const job of this.state.jobs) {
-      if (job.accountId === normalizedAccountId) {
-        drained.push(job);
-      } else {
-        pending.push(job);
+    let drained = [];
+    this.state = this.store.updateIfChanged((current) => {
+      const pending = [];
+      const collected = [];
+      for (const job of current.jobs) {
+        if (job.accountId === normalizedAccountId) collected.push(job);
+        else pending.push(job);
       }
-    }
-
-    if (drained.length) {
-      this.state.jobs = pending;
-      this.save();
-    }
-
+      // Assigned, not appended: the mutator is re-run on fresh data when the file
+      // changed underneath it, and appending would hand the caller duplicates.
+      drained = collected;
+      return { jobs: pending };
+    });
     return drained;
   }
 
@@ -72,6 +60,16 @@ class TimelineScreenshotQueueStore {
     const normalizedAccountId = normalizeText(accountId);
     return this.state.jobs.some((job) => job.accountId === normalizedAccountId);
   }
+}
+
+function normalizeDocument(parsed) {
+  const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+  return {
+    jobs: jobs
+      .map(normalizeTimelineScreenshotJob)
+      .filter(Boolean)
+      .sort(compareTimelineScreenshotJobs),
+  };
 }
 
 function normalizeTimelineScreenshotJob(job) {

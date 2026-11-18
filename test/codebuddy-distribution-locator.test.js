@@ -151,6 +151,10 @@ test("probe returns a frozen safe invocation and always uses bounded shell-free 
     assert.equal(execution.options.maxBuffer, 64 * 1024);
     assert.equal(execution.options.windowsHide, true);
     assert.equal(typeof execution.options.timeout, "number");
+    // `codebuddy --help` was measured at 6.7–8.9s. A budget below that turned a
+    // slow-but-installed CLI into CODEBUDDY_BINARY_NOT_FOUND, so the probe must
+    // keep real headroom above the measurement.
+    assert.equal(execution.options.timeout >= 30_000, true, `probe budget ${execution.options.timeout}ms is too tight for a ~7s --help`);
   }
 });
 

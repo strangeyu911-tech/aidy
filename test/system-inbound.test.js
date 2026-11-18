@@ -93,145 +93,123 @@ test("inbound preparation appends verified fresh Zhijiantime data only for a sem
 
 test("image attachments stay as inbound drafts before runtime turn assembly", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "cyberboss-inbound-test-"));
-  const originalFetch = global.fetch;
-  global.fetch = async () => ({
-    ok: true,
-    headers: {
-      get(name) {
-        return String(name || "").toLowerCase() === "content-type" ? "image/jpeg" : "";
+
+  const prepared = await CyberbossApp.prototype.prepareIncomingMessageForRuntime.call({
+    config: {
+      stateDir,
+      weixinCdnBaseUrl: "https://cdn.example.com",
+      userName: "User",
+    },
+    // The download transport is injected rather than mocked globally: attachment
+    // intake now goes through node:http(s), not fetch.
+    mediaRequest: async () => ({
+      bytes: Buffer.from("fake-jpeg-bytes"),
+      contentType: "image/jpeg",
+    }),
+    runtimeAdapter: {
+      describe() {
+        return { id: "codex" };
       },
     },
-    async arrayBuffer() {
-      return Buffer.from("fake-jpeg-bytes");
+    channelAdapter: {
+      async sendText() {},
     },
-  });
+  }, {
+    provider: "weixin",
+    text: "",
+    senderId: "user-1",
+    contextToken: "ctx-1",
+    attachments: [{
+      kind: "image",
+      fileName: "photo.jpg",
+      directUrls: ["https://cdn.example.com/photo.jpg"],
+      mediaRef: { encryptType: 0 },
+    }],
+    receivedAt: "2026-04-17T10:00:00.000Z",
+  }, "/workspace");
 
-  try {
-    const prepared = await CyberbossApp.prototype.prepareIncomingMessageForRuntime.call({
-      config: {
-        stateDir,
-        weixinCdnBaseUrl: "https://cdn.example.com",
-        userName: "User",
-      },
-      runtimeAdapter: {
-        describe() {
-          return { id: "codex" };
-        },
-      },
-      channelAdapter: {
-        async sendText() {},
-      },
-    }, {
-      provider: "weixin",
-      text: "",
-      senderId: "user-1",
-      contextToken: "ctx-1",
-      attachments: [{
-        kind: "image",
-        fileName: "photo.jpg",
-        directUrls: ["https://example.com/photo.jpg"],
-        mediaRef: { encryptType: 0 },
-      }],
-      receivedAt: "2026-04-17T10:00:00.000Z",
-    }, "/workspace");
+  assert.equal(prepared.text, "");
+  assert.equal(prepared.originalText, "");
+  assert.equal(prepared.attachments[0].contentType, "image/jpeg");
+  assert.equal(prepared.attachments[0].isImage, true);
 
-    assert.equal(prepared.text, "");
-    assert.equal(prepared.originalText, "");
-    assert.equal(prepared.attachments[0].contentType, "image/jpeg");
-    assert.equal(prepared.attachments[0].isImage, true);
-
-    const runtimeTurn = await CyberbossApp.prototype.buildRuntimeTurn.call({
-      config: {
-        userName: "User",
+  const runtimeTurn = await CyberbossApp.prototype.buildRuntimeTurn.call({
+    config: {
+      userName: "User",
+    },
+    runtimeAdapter: {
+      getTurnCapabilities() {
+        return { nativeImageInput: false };
       },
-      runtimeAdapter: {
-        getTurnCapabilities() {
-          return { nativeImageInput: false };
-        },
-      },
-    }, { prepared, model: "" });
-    assert.match(runtimeTurn.text, /Saved attachments:/i);
-    assert.match(runtimeTurn.text, /vision caption provider is not configured/i);
-    assert.match(runtimeTurn.text, /cyberboss_sticker_save_from_inbox/i);
-    assert.match(runtimeTurn.text, /`items` array/i);
-    assert.match(runtimeTurn.text, /cyberboss_sticker_tags/i);
-    assert.match(runtimeTurn.text, /short new tag/i);
-    assert.match(runtimeTurn.text, /Do not describe save steps/i);
-    assert.doesNotMatch(runtimeTurn.text, /view_image/i);
-    assert.doesNotMatch(runtimeTurn.text, /Read every image first/i);
-  } finally {
-    global.fetch = originalFetch;
-  }
+    },
+  }, { prepared, model: "" });
+  assert.match(runtimeTurn.text, /Saved attachments:/i);
+  assert.match(runtimeTurn.text, /vision caption provider is not configured/i);
+  assert.match(runtimeTurn.text, /cyberboss_sticker_save_from_inbox/i);
+  assert.match(runtimeTurn.text, /`items` array/i);
+  assert.match(runtimeTurn.text, /cyberboss_sticker_tags/i);
+  assert.match(runtimeTurn.text, /short new tag/i);
+  assert.match(runtimeTurn.text, /Do not describe save steps/i);
+  assert.doesNotMatch(runtimeTurn.text, /view_image/i);
+  assert.doesNotMatch(runtimeTurn.text, /Read every image first/i);
 });
 
 test("image prompt assembly is runtime-neutral for claudecode drafts", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "cyberboss-inbound-test-"));
-  const originalFetch = global.fetch;
-  global.fetch = async () => ({
-    ok: true,
-    headers: {
-      get(name) {
-        return String(name || "").toLowerCase() === "content-type" ? "image/jpeg" : "";
+
+  const prepared = await CyberbossApp.prototype.prepareIncomingMessageForRuntime.call({
+    config: {
+      stateDir,
+      weixinCdnBaseUrl: "https://cdn.example.com",
+      userName: "User",
+    },
+    mediaRequest: async () => ({
+      bytes: Buffer.from("fake-jpeg-bytes"),
+      contentType: "image/jpeg",
+    }),
+    runtimeAdapter: {
+      describe() {
+        return { id: "claudecode" };
       },
     },
-    async arrayBuffer() {
-      return Buffer.from("fake-jpeg-bytes");
+    channelAdapter: {
+      async sendText() {},
     },
-  });
+  }, {
+    provider: "weixin",
+    text: "",
+    senderId: "user-1",
+    contextToken: "ctx-1",
+    attachments: [{
+      kind: "image",
+      fileName: "photo.jpg",
+      directUrls: ["https://cdn.example.com/photo.jpg"],
+      mediaRef: { encryptType: 0 },
+    }],
+    receivedAt: "2026-04-17T10:00:00.000Z",
+  }, "/workspace");
 
-  try {
-    const prepared = await CyberbossApp.prototype.prepareIncomingMessageForRuntime.call({
-      config: {
-        stateDir,
-        weixinCdnBaseUrl: "https://cdn.example.com",
-        userName: "User",
+  const runtimeTurn = await CyberbossApp.prototype.buildRuntimeTurn.call({
+    config: {
+      userName: "User",
+    },
+    runtimeAdapter: {
+      getTurnCapabilities() {
+        return { nativeImageInput: false };
       },
-      runtimeAdapter: {
-        describe() {
-          return { id: "claudecode" };
-        },
-      },
-      channelAdapter: {
-        async sendText() {},
-      },
-    }, {
-      provider: "weixin",
-      text: "",
-      senderId: "user-1",
-      contextToken: "ctx-1",
-      attachments: [{
-        kind: "image",
-        fileName: "photo.jpg",
-        directUrls: ["https://example.com/photo.jpg"],
-        mediaRef: { encryptType: 0 },
-      }],
-      receivedAt: "2026-04-17T10:00:00.000Z",
-    }, "/workspace");
+    },
+  }, { prepared, model: "" });
 
-    const runtimeTurn = await CyberbossApp.prototype.buildRuntimeTurn.call({
-      config: {
-        userName: "User",
-      },
-      runtimeAdapter: {
-        getTurnCapabilities() {
-          return { nativeImageInput: false };
-        },
-      },
-    }, { prepared, model: "" });
-
-    assert.match(runtimeTurn.text, /Saved attachments:/i);
-    assert.match(runtimeTurn.text, /cyberboss_sticker_save_from_inbox/i);
-    assert.match(runtimeTurn.text, /`items` array/i);
-    assert.match(runtimeTurn.text, /cyberboss_sticker_tags/i);
-    assert.match(runtimeTurn.text, /short new tag/i);
-    assert.match(runtimeTurn.text, /Do not describe save steps/i);
-    assert.doesNotMatch(runtimeTurn.text, /Read every image first/i);
-    assert.doesNotMatch(runtimeTurn.text, /view_image/i);
-    assert.equal(prepared.attachments[0].contentType, "image/jpeg");
-    assert.equal(prepared.attachments[0].isImage, true);
-  } finally {
-    global.fetch = originalFetch;
-  }
+  assert.match(runtimeTurn.text, /Saved attachments:/i);
+  assert.match(runtimeTurn.text, /cyberboss_sticker_save_from_inbox/i);
+  assert.match(runtimeTurn.text, /`items` array/i);
+  assert.match(runtimeTurn.text, /cyberboss_sticker_tags/i);
+  assert.match(runtimeTurn.text, /short new tag/i);
+  assert.match(runtimeTurn.text, /Do not describe save steps/i);
+  assert.doesNotMatch(runtimeTurn.text, /Read every image first/i);
+  assert.doesNotMatch(runtimeTurn.text, /view_image/i);
+  assert.equal(prepared.attachments[0].contentType, "image/jpeg");
+  assert.equal(prepared.attachments[0].isImage, true);
 });
 
 test("text-only runtimes receive vision API captions as visual context", async () => {

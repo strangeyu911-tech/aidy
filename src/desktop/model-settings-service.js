@@ -58,6 +58,16 @@ const ERROR_GUIDANCE = Object.freeze({
   RUNTIME_VERIFIER_UNAVAILABLE: guidance("runtime", "当前兼容运行时还不能完成安全验证。", "检查本机运行时安装；也可以先选择内置 API 或 OpenCode。"),
   CODEBUDDY_BINARY_NOT_FOUND: guidance("setup", "没有找到 WorkBuddy。", "安装并登录 WorkBuddy 后重新打开艾迪。"),
   CODEBUDDY_LOGIN_REQUIRED: guidance("login", "还没有检测到可用的 WorkBuddy 登录。", "先在 WorkBuddy 中登录，然后回到这里再次测试。"),
+  // The gateway answered but could not read an identity. This is *not* an
+  // expired login, and telling the user it was sent them through re-login,
+  // re-scan and restart-everything, none of which can fix it — the credential
+  // is encrypted with a key only the WorkBuddy desktop hands to a child it
+  // spawned itself. Say what it is and what actually helps.
+  CREDENTIAL_UNAVAILABLE: guidance(
+    "credentials",
+    "WorkBuddy 的登录凭据读不出来，艾迪启动的模型服务拿不到身份。",
+    "重登、重扫码、换启动顺序都修不好这一条：新版 WorkBuddy 把凭据做了字段级加密。可以改用 API Key 配置，或等适配版本。",
+  ),
   CODEBUDDY_AUTH_FAILED: guidance("connection", "本机模型网关拒绝了登录凭据（多见于 WorkBuddy 更新后）。", "重启艾迪后再测试连接；艾迪会重新协商本机网关的安全凭据。"),
   CODEBUDDY_API_INCOMPATIBLE: guidance("compatibility", "当前 WorkBuddy 版本暂时不兼容。", "升级或更换兼容版本后，再次测试连接。"),
   CODEBUDDY_MODEL_UNAVAILABLE: guidance("model", "WorkBuddy 当前无法使用这个模型。", "刷新模型目录并选择当前可用的模型；显示名称不一定是模型 ID。"),

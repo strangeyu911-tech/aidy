@@ -45,7 +45,10 @@ test("codex MCP config auto-approves cyberboss tools", () => {
     "-c",
     "mcp_servers.cyberboss_tools.args=[\"/workspace/bin/cyberboss.js\",\"tool-mcp-server\"]",
   ]);
-  assert.match(
+  // Sending a local file off the machine is the one built-in that must ask.
+  // It used to be auto-approved here as well, which (together with an
+  // unvalidated path) let any inbound message exfiltrate any file on disk.
+  assert.doesNotMatch(
     args.join("\n"),
     /mcp_servers\.cyberboss_tools\.tools\.cyberboss_channel_send_file\.approval_mode="auto"/
   );

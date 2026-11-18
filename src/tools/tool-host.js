@@ -23,8 +23,15 @@ class ProjectToolHost {
   }
 
   getToolApproval(toolName) {
-    if (PROJECT_TOOLS.some((candidate) => candidate.name === toolName)) {
-      return "auto";
+    const builtIn = PROJECT_TOOLS.find((candidate) => candidate.name === toolName);
+    if (builtIn) {
+      // Per-tool, not "all built-ins are auto". Sending a file off the machine
+      // is the one built-in action whose blast radius leaves the device, so it
+      // asks. `src/services/sendable-file-policy.js` still enforces containment
+      // and the denylist underneath — approval is a second gate, not the only
+      // one, because an auto-approved tool plus an unvalidated path was the
+      // whole of P0-03.
+      return builtIn.approval === "ask" ? "ask" : "auto";
     }
     for (const host of this.extraToolHosts) {
       const tool = host.listTools().find((candidate) => candidate?.name === toolName);
@@ -93,6 +100,21 @@ function cloneJsonSchema(value) {
 function listProjectToolNames() {
   return [
     ...PROJECT_TOOLS.map((tool) => tool.name),
+    ...STATIC_EXTRA_TOOL_NAMES,
+  ];
+}
+
+/**
+ * Tools the runtime may approve without asking the user.
+ *
+ * Everything except the explicit `approval: "ask"` entries. Emitting a full
+ * auto-approve list to the runtime (Codex writes one
+ * `approval_mode="auto"` per name) would silently cancel the per-tool decision
+ * made in `getToolApproval`, so the two have to be derived from the same field.
+ */
+function listAutoApprovedProjectToolNames() {
+  return [
+    ...PROJECT_TOOLS.filter((tool) => tool.approval !== "ask").map((tool) => tool.name),
     ...STATIC_EXTRA_TOOL_NAMES,
   ];
 }
@@ -174,6 +196,9 @@ const PROJECT_TOOLS = [
     description: "Send an existing local file back to the current WeChat chat.",
     shortHint: "Send a local file back to the current WeChat user.",
     topics: ["channel"],
+    // Requires an explicit approval step: this is the only built-in action that
+    // moves bytes off the device. See getToolApproval().
+    approval: "ask",
     inputSchema: {
       type: "object",
       required: ["filePath"],
@@ -703,4 +728,5 @@ function validateSchema(schema, value, toolName, path) {
 module.exports = {
   ProjectToolHost,
   listProjectToolNames,
+  listAutoApprovedProjectToolNames,
 };

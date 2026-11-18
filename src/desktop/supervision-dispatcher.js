@@ -3,6 +3,7 @@ const crypto = require("crypto");
 const { resolveSelectedAccount } = require("../adapters/channel/weixin/account-store");
 const { SessionStore } = require("../adapters/runtime/codex/session-store");
 const { CheckinConfigStore, resolveDefaultCheckinRange } = require("../core/checkin-config-store");
+const { createCorruptionReporter } = require("../core/atomic-json-store");
 const { resolvePreferredSenderId, resolvePreferredWorkspaceRoot } = require("../core/default-targets");
 const {
   isWithinQuietHours,
@@ -11,6 +12,7 @@ const {
   sourcePriority,
 } = require("../core/supervision-policy");
 const { SystemMessageQueueStore } = require("../core/system-message-queue-store");
+const { SupervisionFeedbackStore } = require("../core/supervision-feedback-store");
 
 class SupervisionDispatcher {
   constructor({ config, desktopStateStore, planStore, logger, intervalMs = 1_000 } = {}) {
@@ -21,11 +23,24 @@ class SupervisionDispatcher {
     this.intervalMs = intervalMs;
     this.timer = null;
     this.dispatching = false;
+    /** @type {Map<string, number>} checkpointId -> last failure log time, for throttling */
+    this.failureLogAt = new Map();
     this.queue = new SystemMessageQueueStore({
       filePath: config.systemMessageQueueFile,
       resolveSupervisionKey: (message) => this.resolveLegacySupervisionKey(message),
+      onCorrupt: createCorruptionReporter(this.logger),
     });
-    this.checkinConfig = new CheckinConfigStore({ filePath: config.checkinConfigFile });
+    this.checkinConfig = new CheckinConfigStore({
+      filePath: config.checkinConfigFile,
+      onCorrupt: createCorruptionReporter(this.logger),
+    });
+    // Optional: absent in tests and in any host that has no state dir. A missing
+    // store degrades to "we never saw a reply", i.e. the old behaviour, rather
+    // than to "everyone is ignored".
+    const feedbackFilePath = normalizeText(config?.supervisionFeedbackFile);
+    this.feedbackStore = feedbackFilePath
+      ? new SupervisionFeedbackStore({ filePath: feedbackFilePath })
+      : null;
   }
 
   start() {
@@ -42,6 +57,27 @@ class SupervisionDispatcher {
     this.timer = null;
   }
 
+  /**
+   * One scheduler pass.
+   *
+   * Two properties matter more than anything else here, because this runs every
+   * second for the lifetime of the process:
+   *
+   *   1. **One bad checkpoint must not stop the others.** The loop used to run
+   *      bare inside a single try, so the first `planStore.update()` throw
+   *      aborted the whole pass — including every checkpoint after it and the
+   *      `ensureRandomCheckpoint` call at the end. That is how a vocabulary
+   *      mismatch in quiet hours turned into "every reminder stops forever"
+   *      while the log filled with one `tick_failed` per second (P0-04).
+   *
+   *   2. **Scheduling the next random check-in must happen regardless.** It is
+   *      in `finally` on purpose: if it only ran on success, one permanent
+   *      failure would mean the product never spontaneously checks in again,
+   *      which is silent and much worse than a noisy error.
+   *
+   * `this.dispatching` is cleared last, and `ensureRandomCheckpoint` has its own
+   * try/catch, so a throw there cannot leave the scheduler permanently pinned.
+   */
   async tick(now = new Date()) {
     if (this.dispatching) return;
     this.dispatching = true;
@@ -50,36 +86,78 @@ class SupervisionDispatcher {
       const desiredState = settings.desiredState;
       const quietHours = settings.quietHours;
       for (const checkpoint of this.planStore.due(now)) {
-        const decision = resolveDueCheckpointAction({
-          desiredState,
-          checkpoint,
-          now,
-          timeZone: checkpoint.timezone,
-          quietHours,
-        });
-        if (decision.action === "hold") continue;
-        if (decision.action === "defer") {
-          const deferToMs = Date.parse(decision.deferTo || "");
-          // Guard against moving a checkpoint to a time that is already due,
-          // which would spin the 1s tick forever.
-          if (Number.isFinite(deferToMs) && deferToMs > now.getTime()) {
-            this.planStore.update(checkpoint.id, { dueAt: new Date(deferToMs).toISOString(), outcome: decision.outcome });
-            this.logger?.info("supervision.deferred", { checkpointId: checkpoint.id, deferTo: decision.deferTo });
-          } else {
-            this.planStore.update(checkpoint.id, { state: "skipped", outcome: "suppressed_quiet_hours" });
-          }
-          continue;
+        try {
+          await this.tickCheckpoint(checkpoint, { desiredState, quietHours, now });
+        } catch (error) {
+          this.reportCheckpointFailure(checkpoint, error);
         }
-        if (decision.action === "discard" || decision.action === "archive") {
-          this.planStore.update(checkpoint.id, { state: "skipped", outcome: decision.outcome });
-          continue;
-        }
-        if (decision.action === "dispatch") await this.dispatch(checkpoint);
       }
-      this.ensureRandomCheckpoint(now);
     } finally {
+      try {
+        this.ensureRandomCheckpoint(now);
+      } catch (error) {
+        this.logger?.error("supervision.ensure_random_failed", { code: error.code || "ENSURE_RANDOM_FAILED", reason: error.message });
+      }
       this.dispatching = false;
     }
+  }
+
+  /** Applies one checkpoint's policy decision. Throws to the caller; the caller isolates it. */
+  async tickCheckpoint(checkpoint, { desiredState, quietHours, now }) {
+    const decision = resolveDueCheckpointAction({
+      desiredState,
+      checkpoint,
+      now,
+      timeZone: checkpoint.timezone,
+      quietHours,
+    });
+    if (decision.action === "hold") return;
+    if (decision.action === "defer") {
+      const deferToMs = Date.parse(decision.deferTo || "");
+      // Guard against moving a checkpoint to a time that is already due,
+      // which would spin the 1s tick forever.
+      if (Number.isFinite(deferToMs) && deferToMs > now.getTime()) {
+        this.planStore.update(checkpoint.id, { dueAt: new Date(deferToMs).toISOString(), outcome: decision.outcome });
+        this.logger?.info("supervision.deferred", { checkpointId: checkpoint.id, deferTo: decision.deferTo });
+      } else {
+        this.planStore.update(checkpoint.id, { state: "skipped", outcome: "suppressed_quiet_hours" });
+      }
+      return;
+    }
+    if (decision.action === "discard" || decision.action === "archive") {
+      this.planStore.update(checkpoint.id, { state: "skipped", outcome: decision.outcome });
+      return;
+    }
+    if (decision.action === "dispatch") await this.dispatch(checkpoint);
+  }
+
+  /**
+   * Per-checkpoint failure log with a 60s per-id throttle.
+   *
+   * Unthrottled, a single persistently-failing checkpoint writes 86k lines a
+   * day and rotates the real logs away — the failure becomes invisible exactly
+   * when someone needs to read it. One line per checkpoint per minute is enough
+   * to notice, and keeps the file readable.
+   */
+  reportCheckpointFailure(checkpoint, error) {
+    const id = normalizeText(checkpoint?.id) || "unknown";
+    const nowMs = Date.now();
+    if (!(this.failureLogAt instanceof Map)) this.failureLogAt = new Map();
+    const lastLoggedAt = this.failureLogAt.get(id) || 0;
+    if (nowMs - lastLoggedAt < 60_000) return;
+    this.failureLogAt.set(id, nowMs);
+    // Keep the map bounded: a long-running install can accumulate thousands of
+    // one-shot checkpoint ids otherwise.
+    if (this.failureLogAt.size > 200) {
+      for (const [key, at] of this.failureLogAt) {
+        if (nowMs - at > 60_000) this.failureLogAt.delete(key);
+      }
+    }
+    this.logger?.error("supervision.checkpoint_failed", {
+      checkpointId: id,
+      code: error?.code || "CHECKPOINT_TICK_FAILED",
+      reason: error?.message || String(error || ""),
+    });
   }
 
   async dispatch(checkpoint) {
@@ -139,7 +217,16 @@ class SupervisionDispatcher {
     // 15-45 min regardless of whether anyone replied -- that is how 2026-09-23
     // produced eight unanswered check-ins between 23:43 and 07:57, and why the
     // 15-45 min "standard" preset was in practice a nonstop knock.
-    const backoff = resolveRandomBackoff(this.planStore.list({ includeRandom: true }).filter((item) => item.source === "random"), now);
+    //
+    // `lastUserReplyAt` is what makes "unanswered" mean *unanswered* rather than
+    // "the dispatcher enqueued something": the plan store is marked completed at
+    // enqueue time, before the model decides whether to speak.
+    const lastUserReplyAt = this.feedbackStore ? this.feedbackStore.getLastUserReplyAt() : "";
+    const backoff = resolveRandomBackoff(
+      this.planStore.list({ includeRandom: true }).filter((item) => item.source === "random"),
+      now,
+      { lastUserReplyAt },
+    );
     const delay = pickRandomDelay(range.minIntervalMs, range.maxIntervalMs) * backoff.multiplier;
     const checkpoint = this.planStore.add({
       id: `random:${crypto.randomUUID()}`,
@@ -152,6 +239,7 @@ class SupervisionDispatcher {
       this.logger?.info("supervision.random_backoff", {
         multiplier: backoff.multiplier,
         unansweredStreak: backoff.streak,
+        lastUserReplyAt,
         delayMs: delay,
       });
     }
@@ -221,22 +309,35 @@ const RANDOM_BACKOFF_FREE_STREAK = 2;
 const RANDOM_BACKOFF_MAX_MULTIPLIER = 8;
 
 /**
- * Escalating multiplier for the random check-in interval, derived purely from
- * the plan itself so no new state file is needed.
+ * Escalating multiplier for the random check-in interval, derived from the plan
+ * plus the last time the user spoke.
  *
- * "Unanswered" is measured from the checkpoint lifecycle, not from whether a
- * message left the machine: a random checkpoint that reached "completed" was
- * handed to the model, and an all-night run of those produced silent replies.
- * Treating queued-but-ignored as unanswered is exactly the feedback loop we
- * want to break. Checkpoints the dispatcher itself dropped (`skipped`, e.g.
- * quiet hours or newly arrived user activity) say nothing about the user's
- * responsiveness, so they neither extend nor reset the streak.
+ * What "unanswered" means
+ * -----------------------
+ * The dispatcher marks a checkpoint `completed` the moment it is enqueued — that
+ * happens before the model has decided whether to say anything, and long before
+ * the user could reply. Inferring "the user ignored me" from that alone made a
+ * responsive user indistinguishable from an absent one: every healthy check-in
+ * still counted as a knock, so the multiplier reached 8 after five of them and
+ * never came back down. Check-ins drifted from 15-45 minutes to 2-6 hours purely
+ * because the product worked (P0-06).
  *
- * Half-open on purpose: the streak starts at the newest blocker and stops at
- * the first entry that is not a blocker, so old traffic cannot inflate it.
+ * The fix is one signal: `lastUserReplyAt`, written by the bridge whenever the
+ * owner sends anything. A checkpoint that completed *before* the user's last
+ * message was answered by definition, and the streak stops there. Silence after
+ * the last reply still counts, which is the behaviour the feature was built for.
+ *
+ * `skipped` checkpoints (quiet hours, superseded, activity in flight) say nothing
+ * about the user, so they terminate the streak without extending it — unchanged
+ * from before.
+ *
+ * Half-open on purpose: the streak starts at the newest checkpoint and stops at
+ * the first one that is not a blocker, so old traffic cannot inflate it.
  */
-function resolveRandomBackoff(checkpoints, now = new Date()) {
+function resolveRandomBackoff(checkpoints, now = new Date(), { lastUserReplyAt = "" } = {}) {
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  const repliedAtMs = Date.parse(normalizeText(lastUserReplyAt));
+  const hasReply = Number.isFinite(repliedAtMs) && repliedAtMs > 0;
   const ordered = (Array.isArray(checkpoints) ? checkpoints : [])
     .filter((item) => item?.source === "random")
     .sort((left, right) => {
@@ -247,8 +348,10 @@ function resolveRandomBackoff(checkpoints, now = new Date()) {
 
   let streak = 0;
   for (const checkpoint of ordered) {
-    const blocked = isBlockingOutcome(checkpoint);
-    if (!blocked) break;
+    if (!isBlockingOutcome(checkpoint)) break;
+    // Knocked before the user's last message => the user did respond to it.
+    const knockedAtMs = Date.parse(checkpoint?.updatedAt || checkpoint?.createdAt || "") || 0;
+    if (hasReply && knockedAtMs <= repliedAtMs) break;
     streak += 1;
   }
 

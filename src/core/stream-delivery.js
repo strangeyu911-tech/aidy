@@ -44,6 +44,18 @@ class StreamDelivery {
     });
   }
 
+  /**
+   * The last known delivery target for a binding, or null.
+   *
+   * Exists so recovery paths can reach the chat that a dead turn was talking to —
+   * specifically, to switch off a typing indicator that will otherwise stay on
+   * until the WeChat client times it out.
+   */
+  getReplyTargetForBinding(bindingKey) {
+    const target = this.replyTargetByBindingKey.get(normalizeText(bindingKey));
+    return target ? { ...target } : null;
+  }
+
   queueReplyTargetForThread(threadId, target) {
     const normalizedThreadId = normalizeText(threadId);
     const normalizedTarget = normalizeReplyTarget(target);

@@ -1,5 +1,4 @@
-const fs = require("fs");
-const path = require("path");
+const { AtomicJsonStore } = require("./atomic-json-store");
 
 // Three presets instead of one wide 3-60 minute band. A band that wide made the
 // product unpredictable: the user could not tell Aidy "check on me about every
@@ -36,30 +35,30 @@ const DEFAULT_PRESET_ID = "standard";
 const DEFAULT_MIN_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_MAX_INTERVAL_MS = 45 * 60_000;
 
+// A corrupt or briefly unreadable config used to be reported as "no config",
+// which silently reverted the user's chosen check-in cadence to the default —
+// and the next setRange then overwrote the good file with the default. The
+// atomic store keeps the unreadable bytes as `.corrupt-<ts>` and logs through
+// `onCorrupt` instead.
 class CheckinConfigStore {
-  constructor({ filePath }) {
+  constructor({ filePath, onCorrupt = null }) {
     this.filePath = filePath;
-    this.state = {};
-    this.ensureParentDirectory();
-    this.load();
-  }
-
-  ensureParentDirectory() {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    this.store = new AtomicJsonStore({
+      filePath,
+      defaultValue: {},
+      normalize: (parsed) => normalizePersistedConfig(parsed),
+      onCorrupt,
+    });
+    this.state = this.store.read();
   }
 
   load() {
-    try {
-      const raw = fs.readFileSync(this.filePath, "utf8");
-      const parsed = JSON.parse(raw);
-      this.state = normalizePersistedConfig(parsed);
-    } catch {
-      this.state = {};
-    }
+    this.state = this.store.read();
+    return this.state;
   }
 
   save() {
-    fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2));
+    this.state = this.store.write(this.state);
   }
 
   getRange(fallbackRange = resolveDefaultCheckinRange()) {
