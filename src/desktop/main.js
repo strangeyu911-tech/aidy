@@ -7,6 +7,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } = 
 const dotenv = require("dotenv");
 const { rasterizeBrandIcon } = require("./brand-icon");
 const { createTrustedHandle, hardenWindow } = require("./ipc-trust");
+const { shouldShowWindow, nextHiddenByUser } = require("./window-visibility");
 
 const { CheckinConfigStore, resolveDefaultCheckinRange, listCheckinPresets, resolveCheckinPreset, CUSTOM_PRESET_ID } = require("../core/checkin-config-store");
 const { ComponentLogger, queryLogs } = require("../core/component-logger");
@@ -170,11 +171,14 @@ let tray = null;
 let quitting = false;
 let shutdownStarted = false;
 let codeBuddyStatus = { state: "not_checked", label: "尚未检查 WorkBuddy" };
+// Whether the user explicitly hid the window to the tray. OS-level `activate`
+// events must not override that decision (see window-visibility.js).
+let windowHiddenByUser = false;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => showMainWindow());
+  app.on("second-instance", () => showMainWindow("launch"));
   app.whenReady().then(bootstrap).catch((error) => {
     logger.error("desktop.bootstrap_failed", { code: error.code || "BOOTSTRAP_FAILED" });
     app.exit(1);
@@ -207,7 +211,7 @@ async function bootstrap() {
   }
   logger.info("desktop.ready", { desiredState });
   scheduleArtifactSmokeExit();
-  app.on("activate", showMainWindow);
+  app.on("activate", () => showMainWindow("activate"));
 }
 
 function scheduleArtifactSmokeExit() {
@@ -240,6 +244,8 @@ function createMainWindow() {
   mainWindow.on("close", (event) => {
     if (!quitting) {
       event.preventDefault();
+      windowHiddenByUser = nextHiddenByUser({ current: windowHiddenByUser, event: "hide-by-user" });
+      logger.info("desktop.window_hidden_by_user", {});
       mainWindow.hide();
     }
   });
@@ -255,7 +261,7 @@ function createMainWindow() {
 function createTray() {
   tray = new Tray(createTrayIcon());
   tray.setToolTip(`${BRAND.chinese} 控制中心`);
-  tray.on("double-click", showMainWindow);
+  tray.on("double-click", () => showMainWindow("tray-double-click"));
   updateTrayMenu();
 }
 
@@ -283,7 +289,7 @@ function updateTrayMenu() {
   if (!tray) return;
   const state = stateStore.get().desiredState;
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "打开控制中心", click: showMainWindow },
+    { label: "打开控制中心", click: () => showMainWindow("tray-menu") },
     { type: "separator" },
     trayStateItem("运行", "running", state),
     trayStateItem("静默", "quiet", state),
@@ -303,8 +309,15 @@ function trayStateItem(label, desiredState, currentState) {
   };
 }
 
-function showMainWindow() {
+function showMainWindow(source = "api") {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  const allowed = shouldShowWindow({ hiddenByUser: windowHiddenByUser, source });
+  // Log every reveal request so an unexplained popup is diagnosable instead of
+  // being an invisible event-handler side effect.
+  logger.info("desktop.window_show_request", { source, allowed, hiddenByUser: windowHiddenByUser });
+  if (!allowed) return;
+  windowHiddenByUser = nextHiddenByUser({ current: windowHiddenByUser, event: "show" });
+  if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
 }

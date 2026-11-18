@@ -1158,7 +1158,10 @@ async function testModelProfile() {
   } catch (error) {
     setProfileResult(friendlyUiError(error), true);
   } finally {
-    clearSecretInputs();
+    // "Save & test" is not a "hide the credential" action. persistEditor()
+    // already stored the key in the vault; clearing the input here made a
+    // failed test (bad key / timeout) leave an empty field with no way to
+    // inspect or correct it. The key is only hidden on save-draft / close.
     button.disabled = false;
   }
 }

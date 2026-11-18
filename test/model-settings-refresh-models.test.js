@@ -57,6 +57,27 @@ test("saving a draft and closing the editor still clear the key", () => {
   assert.match(functionBody("closeProfileEditor"), /clearSecretInputs\(\)/);
 });
 
+test("testing the connection never clears the API Key input (found in live testing)", () => {
+  // 2026-11-18: "刷新模型" kept the key, but "保存并测试连接" wiped it on a
+  // failed test. A test is not a "hide credential" action either: when it
+  // fails the user must be able to see and fix the key they typed.
+  const body = functionBody("testModelProfile");
+  assert.equal(
+    body.includes("clearSecretInputs"),
+    false,
+    "testModelProfile clears the secret inputs; a failed test leaves an empty API Key field",
+  );
+  assert.equal(
+    /\$\("#profile-api-key"\)\.value\s*=\s*"";/.test(body),
+    false,
+    "testModelProfile must not blank the API Key input inline either",
+  );
+  // It must still persist the key so the test request is authenticated.
+  assert.match(body, /persistEditor\(\{[^}]*includeSecrets:\s*true/);
+  // And it must still re-enable the button in all cases.
+  assert.match(body, /button\.disabled\s*=\s*false/);
+});
+
 test("API-provider catalog errors get an actionable Chinese message", () => {
   const body = functionBody("friendlyUiError");
   for (const code of [
