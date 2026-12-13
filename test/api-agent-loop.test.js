@@ -134,6 +134,21 @@ test("agent loop commits every assistant/tool step and emits normalized lifecycl
   );
 });
 
+test("instructions are ephemeral and accompany tool continuations", async () => {
+  const conversation = createConversation(path.join(makeStateDir(), "conversations.json"));
+  const client = twoStepToolClient();
+  const stream = client.streamTurn;
+  client.streamTurn = options => {
+    assert.deepEqual(options.messages[0], { role: "system", content: "synthetic instructions" });
+    assert.equal(options.messages.filter(m => m.role === "system").length, 1);
+    return stream(options);
+  };
+  await runAgentTurn({ client, instructions: "synthetic instructions", conversation,
+    toolBridge: new RuntimeToolBridge({ projectToolHost: echoToolHost() }) });
+  assert.equal(conversation.messages[0].role, "user");
+  assert.ok(!conversation.store.resume(scope(), { conversationId: "thread-1" }).messages.some(m => m.role === "system"));
+});
+
 test("agent loop aborts before a ninth tool step", async () => {
   let callId = 0;
   const conversation = createConversation(path.join(makeStateDir(), "conversations.json"));

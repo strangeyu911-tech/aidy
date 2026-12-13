@@ -22,6 +22,11 @@ const LIVE_ONLY_REASONS = new Set([
 ]);
 
 const PROVIDER_PRESETS = freezePresets({
+  "magpie-workbuddy": {
+    ...compatiblePreset("WorkBuddy · Magpie", "http://127.0.0.1:3426/v1"),
+    requiresApiKey: false,
+    helpText: "通过本机 Magpie 使用 WorkBuddy，默认端口 3426，标准实例可改为 3425。",
+  },
   openai: {
     displayName: "OpenAI / ChatGPT API",
     protocol: "openai-responses",
@@ -105,6 +110,7 @@ class ProviderCatalog {
 
   async list(profile, secrets = {}, options = {}) {
     const normalizedProfile = normalizeProfile(profile);
+    validateMagpie(normalizedProfile);
     const normalizedOptions = normalizeOptions(options);
     const preset = getProviderPreset(normalizedProfile.providerId);
     if (!preset && normalizedProfile.runtimeId !== "opencode") {
@@ -129,6 +135,9 @@ class ProviderCatalog {
         : await this.fetchProviderModels(normalizedProfile, secrets, preset);
       const unpacked = unpackCatalogResult(rawResult);
       let models = normalizeModels(unpacked.models, normalizedProfile.providerId);
+      if (normalizedProfile.providerId === "magpie-workbuddy") {
+        models = models.filter((model) => isWorkBuddyModel(model.id));
+      }
       let source = normalizeText(unpacked.source) || catalogSource(normalizedProfile);
       if (!models.length && canUseManualFallback(normalizedProfile)) {
         models = normalizeModels([{ id: normalizedProfile.modelId }], normalizedProfile.providerId);
@@ -413,8 +422,21 @@ function catalogSource(profile) {
   return profile.runtimeId === "opencode" ? "opencode" : profile.providerId;
 }
 
+function isWorkBuddyModel(modelId) {
+  return /^workbuddy\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(modelId);
+}
+
+function validateMagpie(profile) {
+  if (profile.providerId !== "magpie-workbuddy") return;
+  if (!/^http:\/\/(?:127\.0\.0\.1|localhost):(?:3425|3426)\/v1\/?$/.test(profile.baseUrl)) {
+    throw catalogError("INVALID_BASE_URL", "Magpie requires a local WorkBuddy gateway.");
+  }
+  if (!isWorkBuddyModel(profile.modelId)) throw catalogError("MODEL_UNAVAILABLE", "Choose a workbuddy/ model.");
+}
+
 function canUseManualFallback(profile) {
   return Boolean(profile.modelId)
+    && profile.providerId !== "magpie-workbuddy"
     && profile.runtimeId !== "opencode"
     && profile.providerId !== "openrouter";
 }
@@ -568,6 +590,7 @@ function isRecord(value) {
 }
 
 module.exports = {
+  validateMagpie,
   DEFAULT_CACHE_TTL_MS,
   PROVIDER_PRESETS,
   ProviderCatalog,

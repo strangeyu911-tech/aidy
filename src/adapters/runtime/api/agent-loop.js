@@ -5,6 +5,7 @@ const DEFAULT_TURN_TIMEOUT_MS = 10 * 60_000;
 
 async function runAgentTurn({
   client,
+  instructions = "",
   conversation,
   toolBridge,
   signal,
@@ -31,6 +32,8 @@ async function runAgentTurn({
   );
   const turnAbort = createTurnAbort(signal, timeoutMs);
   const messages = cloneMessages(conversation.messages);
+  // Apply the current persona and diary rules without persisting them in chat history.
+  if (instructions) messages.unshift({ role: "system", content: instructions });
   const usage = { inputTokens: 0, outputTokens: 0 };
   let toolSteps = 0;
   let modelStep = 0;

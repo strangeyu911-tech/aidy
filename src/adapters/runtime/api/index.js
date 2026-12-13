@@ -9,6 +9,7 @@ const { ConversationStore, normalizeRuntimeScope } = require("./conversation-sto
 const { createProtocolClient } = require("./protocol-client");
 const { RuntimeToolBridge } = require("./tool-bridge");
 const { runAgentTurn } = require("./agent-loop");
+const { loadWechatInstructions } = require("../shared-instructions");
 
 function createApiRuntimeAdapter({ config = {}, profile, secrets = {}, projectToolHost, profileStore } = {}) {
   const normalizedProfile = requireProfile(profile);
@@ -109,6 +110,7 @@ function createApiRuntimeAdapter({ config = {}, profile, secrets = {}, projectTo
       setImmediate(() => {
         Promise.resolve().then(() => runAgentTurn({
           client: ensureClient(),
+          instructions: normalizedProfile.providerId === "magpie-workbuddy" ? loadWechatInstructions(config) : "",
           conversation,
           toolBridge,
           signal: controller.signal,

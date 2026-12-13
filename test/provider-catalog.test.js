@@ -60,9 +60,24 @@ test("all approved direct API providers resolve to explicit protocols and preset
   for (const id of NAMED_OPENAI_COMPATIBLE) {
     assert.equal(getProviderPreset(id).protocol, "openai-chat");
   }
-  assert.equal(Object.keys(PROVIDER_PRESETS).length, 13);
+  assert.equal(Object.keys(PROVIDER_PRESETS).length, 14);
+  assert.equal(getProviderPreset("magpie-workbuddy").protocol, "openai-chat");
   assert.equal(Object.hasOwn(PROVIDER_PRESETS, "codex"), false);
   assert.equal(getProviderPreset("unknown"), null);
+});
+
+test("Magpie only offers live WorkBuddy models from a local gateway", async () => {
+  let calls = 0;
+  const catalog = new ProviderCatalog({ fetchModels: async () => {
+    calls++;
+    return [{ id: "workbuddy/hy4flash-free" }, { id: "other/model" }, { id: "workbuddy/../x" }];
+  } });
+  const profile = builtinProfile({ providerId: "magpie-workbuddy",
+    baseUrl: "http://127.0.0.1:3426/v1", modelId: "workbuddy/hy4flash-free" });
+  await assert.rejects(catalog.list({ ...profile, baseUrl: "https://example.org/v1" }), { code: "INVALID_BASE_URL" });
+  await assert.rejects(catalog.list({ ...profile, modelId: "other/model" }), { code: "MODEL_UNAVAILABLE" });
+  assert.equal(calls, 0);
+  assert.deepEqual((await catalog.list(profile)).models.map(m => m.id), [profile.modelId]);
 });
 
 test("provider defaults are explicit and region-dependent providers require a base URL", () => {

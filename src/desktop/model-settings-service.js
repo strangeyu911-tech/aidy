@@ -5,7 +5,7 @@ const { pathToFileURL } = require("node:url");
 
 const { computeVerificationFingerprint } = require("../core/provider-profile-store");
 const { getRuntimeDefinition, listRuntimeDefinitions } = require("../core/runtime-registry");
-const { PROVIDER_PRESETS, getProviderPreset } = require("../services/provider-catalog");
+const { PROVIDER_PRESETS, getProviderPreset, validateMagpie } = require("../services/provider-catalog");
 
 const MAX_IPC_PAYLOAD_BYTES = 32 * 1024;
 const MAX_SECRET_VALUE_BYTES = 8 * 1024;
@@ -124,6 +124,10 @@ class ModelSettingsService {
     assertPayloadSize(input);
     const existing = this.profileStore.get(normalizeText(input?.id));
     const draft = validateProfileInput(input, existing);
+    if (existing && existing.providerId !== draft.providerId &&
+        [existing.providerId, draft.providerId].includes("magpie-workbuddy")) {
+      throw serviceError("INVALID_PROVIDER", "请新增独立的 Magpie 配置，避免复用旧密钥。");
+    }
     let saved = this.profileStore.upsertDraft(draft);
     const mustRemoveProviderSecrets = saved.runtimeId === "opencode" && saved.ownershipMode === "external"
       && Boolean(existing?.secretRefs?.apiKey || Object.keys(existing?.secretRefs?.sensitiveHeaders || {}).length);
@@ -334,6 +338,7 @@ function validateProfileInput(input, existing) {
     const preset = getProviderPreset(providerId);
     if (!preset) throw serviceError("UNKNOWN_PROVIDER", "The provider preset is not registered.");
     protocolId = preset.protocol;
+    validateMagpie({ providerId, baseUrl, modelId });
   } else if (runtimeId === "opencode") {
     if (!new Set(["managed-local", "external"]).has(ownershipMode)) throw serviceError("INVALID_OWNERSHIP_MODE", "OpenCode ownership mode is required.");
     if (!providerId) throw serviceError("INVALID_PROVIDER", "An OpenCode provider is required.");
@@ -446,7 +451,7 @@ function assertVerified(profile) {
 }
 
 function requiresStrictDynamicCatalog(profile) {
-  return profile.providerId === "openrouter" || profile.runtimeId === "opencode";
+  return ["openrouter", "magpie-workbuddy"].includes(profile.providerId) || profile.runtimeId === "opencode";
 }
 
 function secretFlags(secretRefs) {

@@ -17,6 +17,7 @@ const PROTOCOL_FACTORIES = Object.freeze({
 
 function createProtocolClient({ profile, secrets = {}, fetchImpl = globalThis.fetch, capture = null } = {}) {
   const normalizedProfile = normalizeProfile(profile);
+  require("../../../services/provider-catalog").validateMagpie(normalizedProfile);
   if (typeof fetchImpl !== "function") throw protocolError("FETCH_UNAVAILABLE", "A fetch implementation is required.");
   const protocolId = normalizedProfile.protocolId
     || getProviderPreset(normalizedProfile.providerId)?.protocol
