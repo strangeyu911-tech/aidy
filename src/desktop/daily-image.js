@@ -47,13 +47,21 @@ async function renderDailyImage(day, signal) {
     const height = await win.webContents.executeJavaScript("document.fonts.ready.then(() => Math.ceil(document.body.getBoundingClientRect().height))");
     win.setContentSize(1080, Math.max(520, height));
     await win.webContents.executeJavaScript("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
-    for (let i = 0; i < 6; i++) {
-      const image = await win.webContents.capturePage(undefined, { stayHidden: true });
-      if (!image.isEmpty()) {
+    for (let i = 0; i < 10; i++) {
+      signal.throwIfAborted();
+      // The first compositor frames can reject with UnknownVizError on Windows,
+      // even after two animation frames. Retry just the capture, not the diary.
+      let image;
+      try {
+        image = await win.webContents.capturePage(undefined, { stayHidden: true });
+      } catch (error) {
+        if (win.isDestroyed() || signal.aborted) throw error;
+      }
+      if (image && !image.isEmpty()) {
         const resized = image.resize({width:1080});
         if (Math.abs(resized.getSize().height - Math.max(520, height)) < 4) return resized.toPNG();
       }
-      await new Promise(resolve => setTimeout(resolve, 120));
+      await new Promise(resolve => setTimeout(resolve, 150 + i * 40));
     }
     throw Object.assign(new Error("Incomplete report"), { code: "REPORT_CAPTURE_INCOMPLETE" });
   } finally {
