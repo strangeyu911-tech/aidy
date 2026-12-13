@@ -46,6 +46,7 @@ function runTimelineCommand(binPath, args, extraEnv = {}, options = {}) {
       stdio: [stdinBody ? "pipe" : "inherit", "pipe", "pipe"],
       env: {
         ...process.env,
+        ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
         ...extraEnv,
       },
       shell: false,

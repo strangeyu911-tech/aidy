@@ -26,7 +26,11 @@ class RecordsService {
 
   listReports({ limit = 100 } = {}) {
     const metadata = this.readReportMetadata();
-    const reportByDate = new Map(metadata.map((item) => [item.date, item]));
+    const reportByDate = new Map(metadata.map((item) => {
+      const found = item.filePath && fs.existsSync(item.filePath);
+      return [item.date, found ? item : { ...item, filePath: "", generatedAt: "",
+        status: item.status === "generated" ? "failed" : item.status }];
+    }));
     for (const directory of [this.reportsDir, this.shotsDir]) {
       if (!fs.existsSync(directory)) continue;
       for (const name of fs.readdirSync(directory)) {

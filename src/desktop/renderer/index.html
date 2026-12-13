@@ -6,9 +6,11 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
   <title>艾迪 控制中心</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./studio.css">
 </head>
 <body>
   <div class="app-shell">
+    <aside class="rail">
     <header class="topbar">
       <div class="brand-mark" aria-hidden="true">
         <svg viewBox="0 0 40 40" width="28" height="28" role="img" aria-hidden="true">
@@ -22,15 +24,20 @@
         </svg>
       </div>
       <div>
-        <h1>Aidy <small>艾迪</small></h1>
-        <p>你的日常监管控制中心</p>
+        <h1>Aidy</h1>
       </div>
-      <div class="topbar-spacer"></div>
-      <span id="header-state" class="state-pill">读取中</span>
     </header>
+    <nav class="bottom-nav" aria-label="主导航">
+      <button id="nav-control" class="active" type="button" data-view="control"><svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H15v-7H9v7H3z"/></svg>今天</button>
+      <button id="nav-records" type="button" data-view="records"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 8h4M3 15h4M11 8h5M11 12h4"/></svg>日记与报表</button>
+      <button id="nav-settings" type="button" data-view="settings"><svg viewBox="0 0 24 24"><path d="M3 7h5m5 0h8M3 17h9m5 0h4"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>设置</button>
+    </nav>
+    <div class="rail-foot"><span id="header-state" class="state-pill">读取中</span><small>艾迪 · 桌面助手</small></div>
+    </aside>
 
     <main>
       <section id="view-control" class="view active" aria-labelledby="nav-control">
+        <div class="page-heading"><h2>今天</h2><time id="today-label"></time></div>
         <div id="error-card" class="error-card hidden"></div>
         <div id="channel-warning" class="channel-warning hidden" role="status"></div>
         <section id="first-run-setup" class="setup-panel hidden" aria-labelledby="first-run-title">
@@ -50,17 +57,22 @@
         </section>
         <section class="hero-card">
           <div>
-            <span class="eyebrow">当前状态</span>
+            <span class="eyebrow" id="hero-context">艾迪 · 陪伴状态</span>
             <h2 id="state-title">正在读取…</h2>
             <p id="state-description">正在确认后台服务状态。</p>
+            <div class="hero-actions">
+              <button id="power-button" class="power-button" type="button" disabled>启动</button>
+              <button id="run-checkin-now" type="button" class="hero-link">立即查岗一次</button>
+            </div>
           </div>
-          <button id="power-button" class="power-button" type="button" disabled>启动</button>
+          <img src="./companion.svg" alt="" class="hero-art">
         </section>
-
+        <div class="home-layout">
+        <div class="side-stack">
         <section class="mode-card">
           <div>
-            <h3>监管模式</h3>
-            <p>静默模式仍会回复你的消息，也会继续同步、写日记和生成报表，但不会主动打扰。</p>
+            <h3>陪伴模式</h3>
+            <p>静默时只回复，不主动联系。</p>
           </div>
           <div class="segmented" role="group" aria-label="监管模式">
             <button type="button" data-mode="running">运行</button>
@@ -69,17 +81,19 @@
         </section>
 
         <div class="status-grid">
-          <article class="status-card"><span>模型引擎</span><strong id="engine-name">尚未配置</strong><small id="engine-detail">请先新增并验证 API</small></article>
+          <article class="status-card"><span>AI 模型</span><strong id="engine-name">尚未配置</strong><small id="engine-detail">请先连接模型</small></article>
           <article class="status-card"><span>微信</span><strong id="wechat-state">—</strong><small id="wechat-detail">等待状态</small></article>
           <article class="status-card"><span>随机查岗</span><strong id="random-range">—</strong><small>具体时间保持随机</small></article>
+          <div id="checkpoint-random-status" class="checkpoint-footnote"></div>
+          <div id="supervision-summary" class="supervision-summary"></div>
         </div>
-
-        <section class="panel">
+        </div>
+        <div class="day-stack">
+        <section class="panel schedule">
           <div class="panel-heading">
-            <div><span class="eyebrow">接下来</span><h3>监管计划</h3></div>
+            <div><h3>接下来的提醒</h3></div>
             <div class="panel-heading-actions">
               <span id="checkpoint-count" class="count-badge">0</span>
-              <button id="run-checkin-now" type="button" class="secondary-action">立即查岗一次</button>
             </div>
           </div>
           <div class="checkpoint-creator">
@@ -93,34 +107,37 @@
             <button id="schedule-checkpoint" type="button" class="primary-action">安排</button>
           </div>
           <div id="checkpoint-list" class="record-list empty-state">还没有约定的提醒。想让我几点回来问你？上面写一句就行。</div>
-          <p id="checkpoint-random-status" class="checkpoint-footnote"></p>
-          <div id="supervision-summary" class="supervision-summary"></div>
         </section>
 
         <section class="panel compact-panel">
-          <div class="panel-heading"><div><span class="eyebrow">最近</span><h3>监管记录</h3></div></div>
+          <div class="panel-heading"><h3>最近动态</h3></div>
           <div id="recent-list" class="record-list empty-state">暂无记录</div>
         </section>
+        </div></div>
       </section>
 
       <section id="view-records" class="view" aria-labelledby="nav-records">
-        <div class="page-heading"><div><span class="eyebrow">本地记录</span><h2>日记与报表</h2></div></div>
+        <div class="page-heading"><h2>日记与报表</h2><button id="report-today" type="button" class="primary-action">生成今日日报</button></div>
         <div class="tabs" role="tablist">
           <button type="button" class="active" data-record-tab="diary">日记</button>
           <button type="button" data-record-tab="reports">报表</button>
         </div>
-        <div id="diary-tools" class="record-tools"><input id="diary-search" type="search" placeholder="搜索日期或日记内容"><button id="diary-search-button" type="button">搜索</button></div>
+        <div id="diary-tools">
+          <form class="panel jot" id="jot-form"><label for="jot-text">随手记</label><textarea id="jot-text" rows="3" maxlength="4000" placeholder="今天，有什么想记下来的？" required></textarea><button type="submit" class="primary-action">写入今天</button></form>
+          <div class="record-tools"><input id="diary-search" type="search" placeholder="搜索日期或日记内容"><button id="diary-search-button" type="button">搜索</button></div>
+        </div>
+        <div id="report-help" class="hidden">日报在电脑本地生成。开启后记录微信互动的时间点，不保存聊天原文。缺少日记时，根据当天时间线、安排和互动时间整理回顾。</div>
         <div id="diary-list" class="record-list empty-state">正在读取日记…</div>
         <div id="backfill-status" class="backfill-status hidden"></div>
         <div id="report-list" class="record-list empty-state hidden">正在读取报表…</div>
       </section>
 
       <section id="view-settings" class="view" aria-labelledby="nav-settings">
-        <div class="page-heading"><div><span class="eyebrow">偏好设置</span><h2>设置</h2></div></div>
+        <div class="page-heading"><h2>设置</h2></div>
         <section id="model-settings" class="panel model-settings" aria-labelledby="model-settings-title">
           <div class="panel-heading">
             <div><span class="eyebrow">全局只激活一个</span><h3 id="model-settings-title">AI 引擎</h3></div>
-            <button id="new-model-profile" class="primary-action" type="button">新增配置</button>
+            <div class="panel-heading-actions"><button id="magpie-setup" type="button" class="secondary-action">连接 Magpie</button><button id="new-model-profile" class="primary-action" type="button">新增配置</button></div>
           </div>
           <p class="section-help">可保存多个配置。推荐新用户使用 WorkBuddy；只有通过连接测试的配置可以激活。</p>
           <div id="model-profile-list" class="profile-list empty-state">正在读取模型配置…</div>
@@ -183,7 +200,7 @@
           </form>
         </section>
         <details id="advanced-settings" class="advanced-settings">
-          <summary>高级设置（以后再调整）</summary>
+          <summary>陪伴偏好、日报与高级设置</summary>
           <section class="panel settings-list">
           <div class="setting-row"><span><strong>模型配置指南</strong><small>查看 WorkBuddy、API 或其他引擎的完整配置步骤</small></span><button id="reopen-model-guide" type="button" aria-expanded="false" aria-controls="model-config-guide">查看配置指南</button></div>
           <section id="model-config-guide" class="model-config-guide hidden" aria-labelledby="model-config-guide-title">
@@ -205,7 +222,7 @@
           <label class="setting-row"><span><strong>人格包</strong><small id="persona-detail">不启用时保持默认人格，对新会话生效</small></span><select id="persona-setting"></select></label>
           <div class="setting-row"><span><strong>随机查岗</strong><small>只显示范围，不提前透露具体时间</small></span><div class="checkin-config"><input id="random-setting" type="checkbox"><select id="checkin-preset" aria-label="查岗频率"></select><span id="custom-range" class="custom-range hidden"><input id="custom-min" type="number" min="1" max="2880" aria-label="自定义最小分钟"> – <input id="custom-max" type="number" min="1" max="2880" aria-label="自定义最大分钟"> 分钟</span></div></div>
           <div class="setting-row"><span><strong>静默时段</strong><small>这段时间里机器不再主动打扰</small></span><div class="quiet-config"><label class="quiet-toggle"><input id="quiet-enabled" type="checkbox"> 启用静默时段</label><input id="quiet-start" type="time" aria-label="静默开始时间"><input id="quiet-end" type="time" aria-label="静默结束时间"></div></div>
-          <label class="setting-row"><span><strong>每日报表</strong><small>默认汇总前一天</small></span><input id="report-setting" type="checkbox"></label>
+          <label class="setting-row"><span><strong>每日报表</strong><small>记录微信互动时间点，次日自动汇总并补齐缺失的日记。</small></span><input id="report-setting" type="checkbox"></label>
           <label class="setting-row"><span><strong>报表时间</strong><small>Asia/Shanghai</small></span><input id="report-time" type="time"></label>
           <label class="setting-row"><span><strong>吃饭后查岗</strong><small>没有明确时间时使用</small></span><span class="number-field"><input id="meal-duration" type="number" min="1" max="1440"><em>分钟</em></span></label>
           <label class="setting-row"><span><strong>洗澡后查岗</strong><small>没有明确时间时使用</small></span><span class="number-field"><input id="shower-duration" type="number" min="1" max="1440"><em>分钟</em></span></label>
@@ -243,11 +260,6 @@
       </section>
     </main>
 
-    <nav class="bottom-nav" aria-label="主导航">
-      <button id="nav-control" class="active" type="button" data-view="control"><span>●</span>控制</button>
-      <button id="nav-records" type="button" data-view="records"><span>▤</span>记录</button>
-      <button id="nav-settings" type="button" data-view="settings"><span>⚙</span>设置</button>
-    </nav>
   </div>
 
   <aside id="model-settings-coach" class="model-settings-coach hidden" aria-label="模型配置新手提示" aria-live="polite">

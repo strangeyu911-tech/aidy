@@ -2,7 +2,7 @@ const path = require("path");
 
 const { AtomicJsonStore } = require("./atomic-json-store");
 
-const JOB_STATES = new Set(["pending", "running", "generated", "failed", "paused"]);
+const JOB_STATES = new Set(["pending", "running", "generated", "failed", "paused", "empty"]);
 
 class ReportQueueStore {
   constructor({ stateDir, filePath } = {}) {
@@ -58,6 +58,7 @@ function normalizeReport(value) {
     date,
     status,
     kind: normalizeText(value.kind) || "backfill",
+    preview: value.preview === true,
     attempt: normalizeInteger(value.attempt),
     nextAttemptAt: normalizeIso(value.nextAttemptAt),
     generatedAt: normalizeIso(value.generatedAt),

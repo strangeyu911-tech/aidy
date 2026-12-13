@@ -817,6 +817,9 @@ class CyberbossApp {
       const repliedAt = normalizeText(normalized.receivedAt) || new Date().toISOString();
       try {
         this.supervisionFeedbackStore.markUserReply(repliedAt);
+        if (this.config?.stateDir && this.desktopStateStore?.get().reportEnabled) {
+          require("../services/day-record").noteInteraction(this.config.stateDir, repliedAt);
+        }
       } catch (error) {
         // Losing one feedback write costs at most a slightly early check-in;
         // it must never cost the user's message.

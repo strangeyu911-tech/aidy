@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const ALLOWED_INVOKE_CHANNELS = new Set([
   "desktop:get-snapshot", "desktop:set-state", "desktop:retry", "desktop:check-codebuddy", "desktop:start-wechat-login", "desktop:refresh-onboarding", "desktop:update-settings",
   "desktop:wechat-login-status", "desktop:cancel-wechat-login",
-  "desktop:list-diary", "desktop:list-reports", "desktop:backfill", "desktop:retry-report",
+  "desktop:list-diary", "desktop:add-diary", "desktop:list-reports", "desktop:backfill", "desktop:retry-report",
   "desktop:list-logs", "desktop:sync-zhijiantime", "desktop:authorize-zhijiantime",
   "desktop:update-checkpoint", "desktop:open-record", "desktop:record-preview",
   "desktop:open-data-folder", "desktop:create-backup", "desktop:restore-backup", "desktop:exit",
@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld("cyberboss", Object.freeze({
   refreshOnboarding: () => invoke("desktop:refresh-onboarding"),
   updateSettings: (patch) => invoke("desktop:update-settings", patch),
   listDiary: (options) => invoke("desktop:list-diary", options),
+  addDiary: (text) => invoke("desktop:add-diary", text),
   listReports: () => invoke("desktop:list-reports"),
   controlBackfill: (action) => invoke("desktop:backfill", action),
   retryReport: (date) => invoke("desktop:retry-report", date),

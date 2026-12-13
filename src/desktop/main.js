@@ -19,7 +19,7 @@ const { ProviderProfileStore } = require("../core/provider-profile-store");
 const { computeVerificationFingerprint } = require("../core/provider-profile-store");
 const { SupervisionPlanStore } = require("../core/supervision-plan-store");
 const { WechatActivityStore } = require("../core/wechat-activity-store");
-const { createTimelineIntegration } = require("../integrations/timeline");
+const { DiaryService, formatDate } = require("../services/diary-service");
 const { ZhijiantimeClient, ZhijiantimeSyncService } = require("../integrations/zhijiantime");
 const { BackupService } = require("../services/backup-service");
 const { createOpenCodeRuntimeAdapter } = require("../adapters/runtime/opencode");
@@ -157,7 +157,7 @@ let startupTaskError = null;
 const reportScheduler = new ReportScheduler({
   stateDir,
   desktopStateStore: stateStore,
-  timelineIntegration: createTimelineIntegration(config),
+  onChange: () => publishSnapshot(),
   logger: reportLogger,
   onGenerated: async ({ kind }) => {
     if (kind !== "daily") return;
@@ -193,7 +193,6 @@ async function bootstrap() {
   reportScheduler.start();
   zhijiantimeSync.start();
   supervisor.on("state", () => {
-    reportScheduler.setRuntimeHealthy(["running", "quiet"].includes(supervisor.phase));
     if (["running", "quiet"].includes(supervisor.phase)) zhijiantimeSync.sync().catch(() => {});
     updateTrayMenu();
     publishSnapshot();
@@ -223,12 +222,12 @@ function scheduleArtifactSmokeExit() {
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
-    width: 1120,
-    height: 760,
+    width: 1200,
+    height: 840,
     minWidth: 900,
     minHeight: 640,
     show: false,
-    backgroundColor: "#f5f2eb",
+    backgroundColor: "#f6f6fb",
     title: `${BRAND.chinese} 控制中心`,
     autoHideMenuBar: true,
     webPreferences: {
@@ -352,13 +351,18 @@ function registerIpc() {
   handle("desktop:run-checkin", () => runCheckinFromUi());
   handle("desktop:set-checkin-config", (_event, payload = {}) => setCheckinConfigFromUi(payload));
   handle("desktop:list-diary", (_event, options) => recordsService.listDiary(options));
+  handle("desktop:add-diary", async (_event, text) => {
+    if (typeof text !== "string" || !text.trim() || text.length > 4000) throw new Error("Invalid entry");
+    const entry = await new DiaryService({ config }).append({ text: text.trim(), title: "随手记" });
+    return { date: entry.date };
+  });
   handle("desktop:list-reports", () => recordsService.listReports());
   handle("desktop:backfill", (_event, action) => {
     if (action === "pause") reportScheduler.pauseBackfill();
     if (action === "resume") reportScheduler.resumeBackfill();
     return buildSnapshot();
   });
-  handle("desktop:retry-report", (_event, date) => reportScheduler.retry(String(date || "")));
+  handle("desktop:retry-report", (_event, date) => reportScheduler.retry(date || formatDate(new Date())));
   handle("desktop:list-logs", (_event, options) => queryLogs({ logDir, ...sanitizeLogOptions(options) }));
   handle("desktop:sync-zhijiantime", async () => { await zhijiantimeSync.sync(); return buildSnapshot(); });
   handle("desktop:authorize-zhijiantime", async (_event, token) => {

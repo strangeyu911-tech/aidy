@@ -82,12 +82,31 @@ document.addEventListener("DOMContentLoaded", async () => {
   api.onSnapshot(renderSnapshot);
   await loadModelSettings();
   renderSnapshot(await api.getSnapshot());
-  await loadDiary();
-  await loadReports();
+  updateDate();
+  setInterval(updateDate, 60000);
 });
+
+function updateDate() {
+  $("#today-label").textContent = new Date().toLocaleDateString("zh-CN", {
+    year: "numeric", month: "long", day: "numeric", weekday: "long",
+  });
+}
+
+function showRecordTab(tab) {
+  const diary = tab === "diary";
+  $$("[data-record-tab]").forEach(button => button.classList.toggle("active", button.dataset.recordTab === tab));
+  $("#diary-list").classList.toggle("hidden", !diary);
+  $("#diary-tools").classList.toggle("hidden", !diary);
+  $("#report-help").classList.toggle("hidden", diary);
+  $("#report-list").classList.toggle("hidden", diary);
+  if (diary) void loadDiary();
+  else void loadReports();
+}
 
 function bindNavigation() {
   $$("[data-view]").forEach((button) => button.addEventListener("click", () => {
+    window.scrollTo(0, 0);
+    if (button.dataset.view === "records") showRecordTab($("[data-record-tab].active").dataset.recordTab);
     $$("[data-view]").forEach((item) => item.classList.toggle("active", item === button));
     $$(".view").forEach((view) => view.classList.toggle("active", view.id === `view-${button.dataset.view}`));
     if (button.dataset.view === "settings") {
@@ -100,11 +119,7 @@ function bindNavigation() {
     }
   }));
   $$("[data-record-tab]").forEach((button) => button.addEventListener("click", () => {
-    $$("[data-record-tab]").forEach((item) => item.classList.toggle("active", item === button));
-    const diary = button.dataset.recordTab === "diary";
-    $("#diary-list").classList.toggle("hidden", !diary);
-    $("#diary-tools").classList.toggle("hidden", !diary);
-    $("#report-list").classList.toggle("hidden", diary);
+    showRecordTab(button.dataset.recordTab);
   }));
 }
 
@@ -122,6 +137,22 @@ function bindControls() {
   $("#wechat-login-done").addEventListener("click", checkWeChatLoginResult);
   $("#toast-undo").addEventListener("click", async () => { if (previousMode) await changeState(previousMode, false); hideToast(); });
   $("#diary-search-button").addEventListener("click", loadDiary);
+  $("#jot-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = $("#jot-text").value.trim();
+    if (!text) return;
+    const button = $("#jot-form button");
+    button.disabled = true;
+    try {
+      await api.addDiary(text);
+      $("#jot-text").value = "";
+      $("#diary-search").value = "";
+      await loadDiary();
+      showToast("已写入今天的日记");
+    } catch (e) { showToast(friendlyUiError(e)); }
+    finally { button.disabled = false; }
+  });
+  $("#report-today").addEventListener("click", () => generateReport(""));
   $("#diary-search").addEventListener("keydown", (event) => { if (event.key === "Enter") loadDiary(); });
   $("#open-data").addEventListener("click", () => api.openDataFolder());
   $$('[data-backup-kind]').forEach((button) => button.addEventListener("click", () => runBackup(button.dataset.backupKind)));
@@ -135,6 +166,22 @@ function bindControls() {
   $("#check-codebuddy-environment").addEventListener("click", checkCodeBuddyEnvironment);
   $$('[data-open-model-setup]').forEach((button) => button.addEventListener("click", openModelSettings));
   $("#new-model-profile").addEventListener("click", () => openProfileEditor());
+  $("#magpie-setup").addEventListener("click", () => {
+    const existing = modelProfiles.find(item => item.providerId === "magpie-workbuddy");
+    if (existing) {
+      openProfileEditor(existing.id);
+      $("#profile-model-search").value = "";
+      void refreshProfileModels();
+      return;
+    }
+    openProfileEditor();
+    $("#profile-runtime").value = "builtin-api";
+    renderProfileFields();
+    $("#profile-provider").value = "magpie-workbuddy";
+    applyProviderDefaults();
+    $("#profile-model-search").value = "";
+    void refreshProfileModels();
+  });
   $("#cancel-model-profile").addEventListener("click", closeProfileEditor);
   $("#model-profile-editor").addEventListener("submit", saveModelDraft);
   $("#profile-runtime").addEventListener("change", renderProfileFields);
@@ -203,7 +250,12 @@ async function changeState(state, clearUndo = true) {
 }
 
 function renderSnapshot(nextSnapshot) {
+  const previousReports = snapshot?.reports;
   snapshot = nextSnapshot;
+  if ($("#view-records.active") && previousReports && JSON.stringify(previousReports) !== JSON.stringify(snapshot.reports)) {
+    if ($('[data-record-tab="reports"].active')) void loadReports();
+    else void loadDiary();
+  }
   const desired = snapshot.settings.desiredState;
   const phase = snapshot.runtime.phase;
   // `snapshot.wechat` is passed through on purpose: the hero card must not claim
@@ -213,12 +265,24 @@ function renderSnapshot(nextSnapshot) {
   $("#state-title").textContent = display.title;
   $("#state-description").textContent = display.description;
   $("#header-state").textContent = display.short;
+  $("#header-state").classList.toggle("online", ["运行", "运行中", "静默"].includes(display.short));
+  if (phase === "quiet" && snapshot.wechat?.state === "connected") {
+    $("#header-state").textContent = "静默";
+    $("#state-title").textContent = "艾迪静默在线";
+    $("#state-description").textContent = "你发消息我就回复，主动查岗已暂停。";
+  } else if (["运行", "运行中"].includes(display.short)) {
+    $("#state-title").textContent = "艾迪在线";
+    $("#state-description").textContent = snapshot.supervision.random.enabled
+      ? "我会在微信里跟进你的安排，也会不定时来问问进展。"
+      : "有约定时我会来微信找你，其他时间不主动打扰。";
+  }
   $("#power-button").textContent = desired === "stopped" ? "启动" : "停止";
   $("#power-button").classList.toggle("stop", desired !== "stopped");
   const configurationRequired = snapshot.engine?.configurationRequired !== false;
   $("#first-run-setup").classList.toggle("hidden", !configurationRequired);
   const onboardingBlocked = ["model", "wechat"].includes(snapshot.onboarding?.step);
   $("#power-button").disabled = configurationRequired || onboardingBlocked || snapshot.engine?.canRun === false;
+  $("#run-checkin-now").disabled = desired === "stopped" || phase !== "running";
   $$("[data-mode]").forEach((button) => {
     button.classList.toggle("active", button.dataset.mode === desired);
     button.disabled = configurationRequired || onboardingBlocked || phase === "switching";
@@ -521,21 +585,17 @@ function renderCheckpointRandomStatus() {
   const element = $("#checkpoint-random-status");
   if (!element) return;
   if (random.enabled) {
-    const next = random.nextCheckinMinutes == null ? "" : ` 下次大约 ${random.nextCheckinMinutes} 分钟后。`;
-    element.textContent = `随机查岗正在运行：大约每 ${random.minMinutes}-${random.maxMinutes} 分钟来一次（具体时间不提前透露）。${next}`;
+    element.textContent = "切换到静默模式即可暂停主动查岗。";
   } else {
     element.textContent = "随机查岗已关闭：只会在你约定的时间回来问你。";
   }
 }
 
 function renderSupervisionSummary() {
-  const random = snapshot.supervision.random;
   const quiet = snapshot.settings.quietHours || { enabled: true, start: "23:00", end: "07:00" };
   const element = $("#supervision-summary");
   if (!element) return;
   const parts = [
-    `随机查岗：${random.enabled ? "开" : "关"}`,
-    `当前档位「${random.presetLabel || "自定义"}」（${random.minMinutes}-${random.maxMinutes} 分钟）`,
     `静默 ${quiet.enabled ? `${quiet.start}-${quiet.end}` : "未启用"}`,
     `今天已主动查岗 ${snapshot.supervision.todayDispatched || 0} 次`,
   ];
@@ -546,7 +606,7 @@ async function runCheckinNow() {
   try {
     const result = await api.runCheckin();
     if (result && result.ok) {
-      showToast("已经去微信找你了");
+      showToast("查岗请求已排队");
       if (result.snapshot) renderSnapshot(result.snapshot);
     } else {
       showToast(result?.error || "立即查岗失败，请稍后再试。");
@@ -918,7 +978,7 @@ function renderProfileFields() {
     provider.innerHTML = '<option value="">请先选择运行引擎</option>';
   }
   if ([...provider.options].some((option) => option.value === previous)) provider.value = previous;
-  const strict = isOpenCode || provider.value === "openrouter";
+  const strict = isOpenCode || ["openrouter", "magpie-workbuddy"].includes(provider.value);
   $("#profile-model-help").textContent = isCodeBuddy
     ? "模型下拉显示 WorkBuddy 的名称，保存和测试使用对应的真实模型 ID。点击“刷新模型”获取当前账号可用模型。"
     : strict ? "此运行方式必须从最新实时目录选择模型，不能使用手动 ID。" : "可从目录选择；目录不可用时也可以手动填写模型 ID。";
@@ -930,7 +990,10 @@ function renderProfileFields() {
 }
 
 function renderRuntimeGuide(runtimeId) {
-  const guide = RUNTIME_SETUP_GUIDES[runtimeId];
+  const guide = $("#profile-provider").value === "magpie-workbuddy" ? {
+    title: "使用本机 Magpie 的 WorkBuddy 模型",
+    body: "先启动 Magpie 并登录 WorkBuddy。双实例使用 3426，标准实例可改为 3425。仅列出 workbuddy/ 模型，网关密钥按需填写。测试会请求模型，额度由网关上游决定。",
+  } : RUNTIME_SETUP_GUIDES[runtimeId];
   const step = $("#runtime-guide-step");
   if (!guide) { step.classList.add("hidden"); return; }
   step.classList.remove("hidden");
@@ -1033,6 +1096,19 @@ function friendlyUiError(error) {
 }
 
 function applyProviderDefaults() {
+  const magpie = $("#profile-provider").value === "magpie-workbuddy";
+  if (magpie) {
+    clearSecretInputs();
+    $("#profile-base-url").value = "";
+    $("#profile-model-id").value = "workbuddy/hy4flash-free";
+    $("#profile-name").value = "WorkBuddy · Magpie";
+  } else if ($("#profile-model-id").value.startsWith("workbuddy/")) {
+    clearSecretInputs();
+    $("#profile-base-url").value = "";
+    $("#profile-model-id").value = "";
+  }
+  loadedModels = [];
+  renderModelOptions();
   const preset = runtimeOptions.providers.find((item) => item.id === $("#profile-provider").value);
   if (preset?.defaultBaseUrl && !$("#profile-base-url").value) $("#profile-base-url").value = preset.defaultBaseUrl;
   renderProfileFields();
@@ -1212,9 +1288,9 @@ async function persistEditor({ includeSecrets, allowStrictWithoutCatalog = false
   const runtimeId = $("#profile-runtime").value;
   const providerId = $("#profile-provider").value;
   const modelId = $("#profile-model-id").value.trim();
-  const strict = runtimeId === "opencode" || providerId === "openrouter";
+  const strict = runtimeId === "opencode" || ["openrouter", "magpie-workbuddy"].includes(providerId);
   if (strict && !allowStrictWithoutCatalog && !loadedModels.some((model) => model.id === modelId && (runtimeId !== "opencode" || model.providerId === providerId))) {
-    throw new Error("OpenRouter 和 OpenCode 必须刷新目录并从实时结果中选择模型。");
+    throw new Error("请先刷新模型目录，再选择当前可用的模型。");
   }
   const saved = await api.saveProfile({
     id: $("#profile-id").value || undefined,
@@ -1298,12 +1374,13 @@ function resolveActiveProfileId() {
 
 function renderEngine(engine, runtime) {
   const active = engine?.activeProfile;
-  $("#engine-name").textContent = active ? runtimeLabel(active.runtimeId) : "尚未配置";
+  const isMagpie = active?.providerId === "magpie-workbuddy";
+  $("#engine-name").textContent = isMagpie ? "WorkBuddy" : active ? runtimeLabel(active.runtimeId) : "尚未配置";
   if (runtime?.phase === "switching" && runtime.switchTransaction) {
     const remaining = Math.max(0, Math.ceil((Date.parse(runtime.switchTransaction.deadlineAt) - Date.now()) / 1000));
     $("#engine-detail").textContent = `正在${switchPhaseLabel(runtime.switchTransaction.phase)} · 最多等待 ${remaining} 秒`;
   } else {
-    $("#engine-detail").textContent = active
+    $("#engine-detail").textContent = isMagpie ? `Magpie · ${active.modelId.split("/").pop()}` : active
       ? (active.runtimeId === "codebuddy" ? `WorkBuddy · ${active.modelId}` : `${providerLabel(active.providerId)} · ${active.modelId}`)
       : "请先连接 AI 模型";
   }
@@ -1376,8 +1453,8 @@ function renderPersonaPack(personaPack) {
 async function loadDiary() {
   const items = await api.listDiary({ query: $("#diary-search")?.value || "" });
   const list = $("#diary-list");
-  if (!items.length) { list.className = "record-list empty-state"; list.textContent = "没有找到日记"; return; }
-  list.className = "record-list";
+  list.classList.toggle("empty-state", !items.length);
+  if (!items.length) { list.textContent = "没有找到日记"; return; }
   list.innerHTML = items.map((item, index) => `<article class="record-item"><div><h4>${escapeHtml(item.date)}</h4><p>${escapeHtml(item.preview)}</p></div><div class="record-actions"><button data-toggle-diary="${index}" type="button">查看全文</button><button data-open-record="${escapeHtml(item.filePath)}" type="button">打开文件</button></div><pre id="diary-content-${index}" class="diary-content hidden">${escapeHtml(item.content)}</pre></article>`).join("");
   bindOpenRecordButtons(list);
   list.querySelectorAll("[data-toggle-diary]").forEach((button) => button.addEventListener("click", () => {
@@ -1387,19 +1464,41 @@ async function loadDiary() {
   }));
 }
 
+async function generateReport(date) {
+  const action = $("#report-today");
+  action.disabled = true;
+  action.textContent = "正在生成…";
+  try {
+    const result = await api.retryReport(date);
+    showRecordTab("reports");
+    showToast(({ generated: "日报已保存到本机", busy: "正在生成其他日报，请稍后再试",
+      empty: "这天暂无记录，写一条日记后再生成" })[result.status] || "未能生成日报，可以稍后重试");
+  } catch (e) { showToast(friendlyUiError(e)); }
+  finally { action.disabled = false; action.textContent = "生成今日日报"; }
+}
+
+let reportRequest = 0;
 async function loadReports() {
-  const items = await api.listReports();
+  const request = ++reportRequest;
+  const reports = await api.listReports();
+  const items = reports.filter(item => item.status !== "empty");
+  if (request !== reportRequest) return;
   const list = $("#report-list");
-  if (!items.length) { list.className = "record-list empty-state hidden"; list.textContent = "还没有生成报表"; return; }
-  list.className = "record-list hidden";
+  list.classList.toggle("empty-state", !items.length);
+  if (!items.length) { list.textContent = "有日记、时间线或互动记录后，就可以生成日报。"; return; }
   list.innerHTML = items.map((item, index) => `<article class="record-item"><div><h4>${escapeHtml(item.date)} 日报</h4><p>${reportStatusLabel(item.status)} · ${formatDateTime(item.generatedAt)}</p></div><div class="record-actions">${item.filePath ? `<button data-open-record="${escapeHtml(item.filePath)}" type="button">打开</button>` : ""}${item.status === "failed" ? `<button data-retry-report="${escapeHtml(item.date)}" type="button">重试</button>` : ""}</div>${item.filePath ? `<img id="report-preview-${index}" class="report-preview hidden" alt="${escapeHtml(item.date)} 日报预览">` : ""}</article>`).join("");
   bindOpenRecordButtons(list);
-  list.querySelectorAll("[data-retry-report]").forEach((button) => button.addEventListener("click", async () => { await api.retryReport(button.dataset.retryReport); await loadReports(); }));
-  await Promise.all(items.map(async (item, index) => {
-    if (!item.filePath) return;
+  list.querySelectorAll("[data-retry-report]").forEach((button) => button.addEventListener("click", () => generateReport(button.dataset.retryReport)));
+  if (reports.length > items.length) {
+    const summary = document.createElement("p");
+    summary.textContent = `另有 ${reports.length - items.length} 天没有记录，已跳过。`;
+    list.append(summary);
+  }
+  await Promise.all(items.filter(item => item.filePath).slice(0, 7).map(async item => {
+    const index = items.indexOf(item);
     const preview = await api.getRecordPreview(item.filePath);
     const image = $(`#report-preview-${index}`);
-    if (preview && image) { image.src = preview; image.classList.remove("hidden"); }
+    if (request === reportRequest && preview && image) { image.src = preview; image.classList.remove("hidden"); }
   }));
 }
 
@@ -1458,6 +1557,7 @@ function showOperationResult(text) {
 
 function showToast(text) {
   clearTimeout(undoTimer);
+  $("#toast-undo").classList.toggle("hidden", !previousMode);
   $("#toast-text").textContent = text;
   $("#toast").classList.remove("hidden");
   undoTimer = setTimeout(hideToast, 10_000);
@@ -1467,5 +1567,5 @@ function hideToast() { clearTimeout(undoTimer); $("#toast").classList.add("hidde
 function formatDateTime(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date); }
 function sourceLabel(source) { return ({ conversation: "对话安排", context: "情境推断", zhijiantime: "指尖时光", system_report: "系统报表", random: "随机查岗" })[source] || source; }
 function outcomeLabel(outcome) { return OUTCOME_LABELS[outcome] || outcome || OUTCOME_LABELS[""]; }
-function reportStatusLabel(status) { return ({ generated: "已生成", pending: "等待生成", running: "正在生成", failed: "生成失败", paused: "已暂停" })[status] || status || "未知状态"; }
+function reportStatusLabel(status) { return ({ generated: "已生成", empty: "当天暂无记录", pending: "等待生成", running: "正在生成", failed: "生成失败", paused: "已暂停" })[status] || status || "未知状态"; }
 function escapeHtml(value) { return String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char]); }

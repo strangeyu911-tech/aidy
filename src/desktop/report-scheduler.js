@@ -2,20 +2,39 @@ const fs = require("fs");
 const path = require("path");
 
 const { ReportQueueStore } = require("../core/report-queue-store");
+const { dayRecord, ensureDiary, validDate } = require("../services/day-record");
+const { formatDate } = require("../services/diary-service");
+const { renderDailyImage } = require("./daily-image");
+
+function hasPng(file) {
+  if (!file) return false;
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const header = Buffer.alloc(24), tail = Buffer.alloc(12);
+    const size = fs.fstatSync(fd).size;
+    if (size < 67 || size > 20 * 1024 * 1024) return false;
+    fs.readSync(fd, header, 0, 24, 0);
+    fs.readSync(fd, tail, 0, 12, size - 12);
+    return header.toString("hex", 0, 8) === "89504e470d0a1a0a" &&
+      header.toString("ascii", 12, 16) === "IHDR" && header.readUInt32BE(16) > 0 && header.readUInt32BE(20) > 0 &&
+      tail.toString("hex") === "0000000049454e44ae426082";
+  } catch { return false; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
 
 const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000];
 
 class ReportScheduler {
-  constructor({ stateDir, desktopStateStore, timelineIntegration, logger, now = () => new Date(), healthyDelayMs = 60_000, onGenerated = null } = {}) {
+  constructor({ stateDir, desktopStateStore, renderImage = renderDailyImage, logger, now = () => new Date(), onGenerated = null, onChange = null } = {}) {
     this.stateDir = stateDir;
     this.desktopStateStore = desktopStateStore;
-    this.timelineIntegration = timelineIntegration;
+    this.renderImage = renderImage;
+    this.onChange = onChange;
     this.logger = logger;
     this.now = now;
-    this.healthyDelayMs = healthyDelayMs;
     this.onGenerated = onGenerated;
     this.queueStore = new ReportQueueStore({ stateDir });
-    this.healthySince = 0;
     this.timer = null;
     this.running = false;
     this.currentDate = "";
@@ -24,6 +43,7 @@ class ReportScheduler {
 
   start() {
     if (this.timer) return;
+    this.recover();
     this.timer = setInterval(() => this.tick().catch((error) => {
       this.logger?.error("reports.tick_failed", { code: error.code || "REPORT_TICK_FAILED" });
     }), 30_000);
@@ -36,9 +56,12 @@ class ReportScheduler {
     this.timer = null;
   }
 
-  setRuntimeHealthy(healthy) {
-    if (healthy && !this.healthySince) this.healthySince = Date.now();
-    if (!healthy) this.healthySince = 0;
+  recover() {
+    for (const job of this.queueStore.list()) {
+      if (job.status !== "running" && (job.status !== "generated" || hasPng(job.filePath))) continue;
+      this.queueStore.update(job.date, { status: "pending", attempt: 0, nextAttemptAt: "",
+        filePath: "", generatedAt: "", errorCode: "REPORT_RECOVERY" });
+    }
   }
 
   async tick() {
@@ -46,11 +69,11 @@ class ReportScheduler {
     const settings = this.desktopStateStore.get();
     if (!settings.reportEnabled || settings.desiredState === "stopped") return;
     this.ensureMissingJobs(this.now(), settings.reportTime);
-    if (!this.healthySince || Date.now() - this.healthySince < this.healthyDelayMs) return;
-    if (settings.backfillPaused) return;
+    // A local report can run even when the model or chat is offline.
     const now = this.now();
-    const job = this.queueStore.list().find((item) => (
+    const job = this.queueStore.list().reverse().find((item) => (
       item.status === "pending"
+      && (!settings.backfillPaused || item.kind === "daily")
       && (!item.nextAttemptAt || Date.parse(item.nextAttemptAt) <= now.getTime())
     ));
     if (!job) return;
@@ -60,12 +83,17 @@ class ReportScheduler {
   ensureMissingJobs(now, reportTime) {
     if (!isReportDue(now, reportTime)) return [];
     const dates = previousCalendarDates(now, 7);
-    return dates.sort().map((date, index) => this.queueStore.ensure(date, {
-      kind: index === dates.length - 1 ? "daily" : "backfill",
-    }));
+    return dates.sort().map((date, index) => {
+      const kind = index === dates.length - 1 ? "daily" : "backfill";
+      const job = this.queueStore.ensure(date, { kind });
+      // A manual image taken during the day must not suppress the final report.
+      return job.preview ? this.queueStore.update(date, { kind, status: "pending",
+        nextAttemptAt: "", attempt: 0, preview: false }) : job;
+    });
   }
 
   async runJob(job) {
+    if (this.running || !validDate(job.date)) return;
     this.running = true;
     this.currentDate = job.date;
     this.currentAbortController = new AbortController();
@@ -74,28 +102,37 @@ class ReportScheduler {
       const reportsDir = path.join(this.stateDir, "reports");
       fs.mkdirSync(reportsDir, { recursive: true });
       const outputFile = path.join(reportsDir, `${job.date}.png`);
-      await this.timelineIntegration.runSubcommand("build", ["--locale", "zh-CN"], { signal: this.currentAbortController.signal });
-      const result = await this.timelineIntegration.runSubcommand("screenshot", [
-        "--output", outputFile,
-        "--selector", "main",
-        "--range", "day",
-        "--date", job.date,
-        "--locale", "zh-CN",
-      ], { signal: this.currentAbortController.signal });
+      const day = dayRecord(this.stateDir, job.date);
+      if (!day.rows.length && !day.diary) {
+        this.queueStore.update(job.date, { status: "empty", filePath: "", generatedAt: "" });
+        return;
+      }
+      if (job.date < formatDate(this.now())) ensureDiary(day);
+      const signal = this.currentAbortController.signal;
+      const png = await this.renderImage(day, signal);
+      signal.throwIfAborted();
+      const temp = outputFile + ".tmp";
+      try {
+        fs.writeFileSync(temp, png);
+        if (!hasPng(temp)) throw Object.assign(new Error("Invalid image"), { code: "REPORT_INVALID_IMAGE" });
+        fs.renameSync(temp, outputFile);
+      } finally {
+        if (fs.existsSync(temp)) fs.unlinkSync(temp);
+      }
       this.queueStore.update(job.date, {
         status: "generated",
         generatedAt: new Date().toISOString(),
         nextAttemptAt: "",
-        filePath: result.outputFile || outputFile,
+        filePath: outputFile,
       });
       this.logger?.info("reports.generated", { date: job.date, kind: job.kind });
       try {
-        await this.onGenerated?.({ date: job.date, kind: job.kind, filePath: result.outputFile || outputFile });
+        await this.onGenerated?.({ date: job.date, kind: job.kind, filePath: outputFile });
       } catch (backupError) {
         this.logger?.error("reports.post_generation_backup_failed", { code: backupError.code || "BACKUP_FAILED" });
       }
     } catch (error) {
-      if (error?.name === "AbortError" || error?.code === "ABORTED") {
+      if (this.currentAbortController.signal.aborted || error?.name === "AbortError" || error?.code === "ABORTED") {
         this.queueStore.update(job.date, { status: "paused", nextAttemptAt: "", errorCode: "" });
         return;
       }
@@ -111,6 +148,7 @@ class ReportScheduler {
       this.running = false;
       this.currentDate = "";
       this.currentAbortController = null;
+      this.onChange?.();
     }
   }
 
@@ -130,12 +168,13 @@ class ReportScheduler {
     this.tick().catch(() => {});
   }
 
-  retry(date) {
-    const job = this.queueStore.get(date);
-    if (!job) return null;
-    const updated = this.queueStore.update(date, { status: "pending", attempt: 0, nextAttemptAt: "", errorCode: "" });
-    this.tick().catch(() => {});
-    return updated;
+  async retry(date) {
+    if (!validDate(date) || date > formatDate(this.now())) throw new Error("Invalid date");
+    if (this.running) return { status: "busy" };
+    this.queueStore.ensure(date);
+    await this.runJob(this.queueStore.update(date, { status: "pending", attempt: 0,
+      preview: date === formatDate(this.now()), nextAttemptAt: "", errorCode: "" }));
+    return this.queueStore.get(date);
   }
 }
 
@@ -162,4 +201,4 @@ function formatLocalDate(date) {
   return `${year}-${month}-${day}`;
 }
 
-module.exports = { ReportScheduler, RETRY_DELAYS_MS, formatLocalDate, isReportDue, previousCalendarDates };
+module.exports = { ReportScheduler, RETRY_DELAYS_MS, formatLocalDate, isReportDue, previousCalendarDates, hasPng };
