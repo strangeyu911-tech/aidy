@@ -150,6 +150,7 @@ function normalizeCheckpoint(value) {
     // honoured even inside quiet hours, and the dispatcher reads this flag back
     // from disk long after the in-memory arrangement is gone.
     exemptQuietHours: value.exemptQuietHours === true,
+    ...(value.ambiguousClock === true ? { ambiguousClock: true } : {}),
     announcedAt: normalizeIso(value.announcedAt),
     link: normalizeText(value.link),
     mutationFingerprint: normalizeText(value.mutationFingerprint),

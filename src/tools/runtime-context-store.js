@@ -34,6 +34,7 @@ class RuntimeContextStore {
     bindingKey = "",
     accountId = "",
     senderId = "",
+    recordedFollowups = [],
   } = {}) {
     const normalizedWorkspaceRoot = normalizeText(workspaceRoot);
     if (!normalizedWorkspaceRoot) {
@@ -46,6 +47,7 @@ class RuntimeContextStore {
       bindingKey: normalizeText(bindingKey),
       accountId: normalizeText(accountId),
       senderId: normalizeText(senderId),
+      ...(recordedFollowups?.length ? { recordedFollowups } : {}),
       updatedAt: new Date().toISOString(),
     };
     this.state.contextsByWorkspaceRoot = {

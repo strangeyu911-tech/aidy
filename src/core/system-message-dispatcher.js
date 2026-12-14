@@ -59,6 +59,7 @@ function buildSystemInboundText(text, createdAt = "", message = {}) {
   const body = normalizeText(text);
   const localTime = formatSystemLocalTime(createdAt);
   const manual = message.source === "manual" || message.id?.startsWith("manual-checkin:");
+  const dueReminder = message.source === "conversation" || message.taskType === "reminder";
   const checkin = manual || message.source === "random" || /^(checkin:|supervision:random:)/.test(message.id);
   const sections = [
     ...(localTime ? [`[${localTime}]`] : []),
@@ -72,6 +73,8 @@ function buildSystemInboundText(text, createdAt = "", message = {}) {
       manual ? "用户刚主动点击了立即查岗。请用 send_message 回应这次请求。"
         : "优先用 send_message 跟进当前目标。用户明确拒绝、正在休息或专注、刚刚回应过、或只能重复上一条时用 silent。缺少后台数据本身不是沉默的理由。",
       "看开头的北京时间。只问一件事，延续用户实际提到的目标；不知道目标就简短问现在想推进哪件事。不编造观察，不用吃饭、睡觉等寒暄填空。尊重明确的暂停或取消。",
+    ] : dueReminder ? [
+      "现在到了用户约定的提醒时间。用 send_message 简短提醒这件事，无需先做后台工作，不要再次创建同一条提醒。若用户已明确取消或事情已结束，就用 silent。",
     ] : ["有动作就用 send_message 简短自然地说明你做了什么或有什么变化；什么都没做就用 silent。"]),
     "不要 markdown 代码块，不要推理，不要在 JSON 之外写任何文字。",
   ];

@@ -1034,8 +1034,11 @@ class CyberbossApp {
       return normalized;
     }
     const sourceRef = normalizeText(normalized.messageId);
-    if (sourceRef && this.supervisionPlanStore.list().some((item) => item.sourceRef === sourceRef)) {
-      return normalized;
+    const existing = sourceRef && this.supervisionPlanStore.list().find(item => item.sourceRef === sourceRef);
+    if (existing) {
+      return existing.state === "pending"
+        ? { ...normalized, recordedFollowups: [{ id: existing.id, dueAt: existing.dueAt, ambiguousClock: existing.ambiguousClock }] }
+        : normalized;
     }
     const planningCommitment = this.zhijiantimeDailySupervisor?.capturePlanningCommitment(normalized.text, { sourceRef });
     if (planningCommitment) {
@@ -1046,7 +1049,9 @@ class CyberbossApp {
       })}` };
     }
     const settings = this.desktopStateStore.get();
-    const arrangement = extractExplicitCheckpoint(normalized.text, { quietHours: settings.quietHours })
+    const received = Date.parse(normalized.receivedAt);
+    const now = Number.isFinite(received) ? new Date(received) : new Date();
+    const arrangement = extractExplicitCheckpoint(normalized.text, { now, quietHours: settings.quietHours })
       || inferContextualCheckpoint(normalized.text, {
         durations: settings.contextDurations,
         quietHours: settings.quietHours,
@@ -1060,11 +1065,15 @@ class CyberbossApp {
       announcedAt: new Date().toISOString(),
     });
     this.supervisionPlanStore.supersedeCanonical(checkpoint.canonicalTaskId, checkpoint.id);
-    return { ...normalized, text: `${normalized.text}\n\n${buildSupervisionNote({
-      source: checkpoint.source,
-      dueAt: checkpoint.dueAt,
-      summary: arrangement.announcement,
-    })}` };
+    return {
+      ...normalized,
+      recordedFollowups: [{ id: checkpoint.id, dueAt: checkpoint.dueAt, ambiguousClock: arrangement.ambiguousClock }],
+      text: `${normalized.text}\n\n${buildSupervisionNote({
+        source: checkpoint.source,
+        dueAt: checkpoint.dueAt,
+        summary: arrangement.announcement,
+      })}`,
+    };
   }
 
   isTurnDispatchBlocked(bindingKey, workspaceRoot, { ignoreBoundary = false } = {}) {
@@ -1223,6 +1232,7 @@ class CyberbossApp {
           visionUsage: runtimeTurn.usageAttributions,
           systemTurn,
           checkin: systemTurn && (isCheckinSystemMessage(prepared.systemMessage) || prepared.systemMessage?.source === "manual"),
+          ...(prepared.recordedFollowups?.length ? { recordedFollowups: prepared.recordedFollowups } : {}),
         },
         turnCorrelation,
       });
@@ -1251,6 +1261,7 @@ class CyberbossApp {
           bindingKey,
           accountId: prepared.accountId,
           senderId: prepared.senderId,
+          recordedFollowups: prepared.recordedFollowups,
         });
       }
       this.turnGateStore.attachThread(pendingScopeKey, turn.threadId);
@@ -1555,6 +1566,7 @@ class CyberbossApp {
       turnCorrelation: prepared.turnCorrelation,
       messageId: prepared.messageId,
       contextToken: prepared.contextToken,
+      recordedFollowups: prepared.recordedFollowups,
       provider: prepared.provider,
       originalText: prepared.originalText,
       text: prepared.text,
@@ -1603,6 +1615,7 @@ class CyberbossApp {
           senderId: pendingDispatch.prepared.senderId,
           turnCorrelation: pendingDispatch.prepared.turnCorrelation,
           contextToken: pendingDispatch.prepared.contextToken,
+          recordedFollowups: pendingDispatch.prepared.recordedFollowups,
           provider: pendingDispatch.prepared.provider,
           originalText: pendingDispatch.prepared.originalText,
           text: pendingDispatch.prepared.text,
@@ -2823,9 +2836,14 @@ class CyberbossApp {
  * user may already be objecting to.
  */
 function buildSupervisionNote({ source = "", dueAt = "", summary = "" } = {}) {
+  const timestamp = Date.parse(dueAt);
+  const local = Number.isFinite(timestamp)
+    ? new Date(timestamp + 8 * 3600_000).toISOString().slice(0, 16).replace("T", " ") + " Asia/Shanghai"
+    : "at an unspecified time";
   return [
     "[CyberBoss supervision note]",
-    `A ${normalizeText(source) || "conversation"} follow-up was recorded, due ${normalizeText(dueAt) || "at an unspecified time"}.`,
+    `A ${normalizeText(source) || "conversation"} follow-up was recorded, due ${local}.`,
+    "This follow-up is already scheduled. Do not call a reminder tool again for it. When acknowledging a spoken time, use the resolved 24-hour local time in the background below.",
     normalizeText(summary) ? `Background on why: ${normalizeText(summary)}` : "",
     "Acknowledge this in your own words only if it fits the conversation. Never announce an exact time the user did not ask for, and never claim you changed or cancelled a follow-up unless you actually did.",
     "Do not mention this note or expose internal scheduling fields.",

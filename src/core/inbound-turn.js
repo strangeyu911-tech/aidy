@@ -32,11 +32,13 @@ function buildMergedInboundPrepared({
   const attachments = queued.flatMap((message) => Array.isArray(message.attachments) ? message.attachments : []);
   const attachmentFailures = queued.flatMap((message) => Array.isArray(message.attachmentFailures) ? message.attachmentFailures : []);
   const originalText = originalTexts.join("\n\n");
+  const recordedFollowups = [...queued, trailingPrepared].flatMap(item => item?.recordedFollowups || []);
 
   return {
     bindingKey,
     workspaceRoot,
     ...latest,
+    ...(recordedFollowups.length ? { recordedFollowups } : {}),
     originalText,
     text: originalText,
     attachments,
@@ -164,6 +166,7 @@ function clonePreparedInboundMessage(prepared) {
     senderId: prepared.senderId,
     messageId: prepared.messageId,
     turnCorrelation: prepared.turnCorrelation,
+    ...(prepared.recordedFollowups?.length ? { recordedFollowups: prepared.recordedFollowups } : {}),
     contextToken: prepared.contextToken,
     provider: prepared.provider,
     originalText: prepared.originalText,

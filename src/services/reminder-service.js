@@ -36,6 +36,15 @@ class ReminderService {
     }
 
     const dueAtMs = resolveDueAtMs({ delay, delayMinutes, at, dueAt });
+    // Only deduplicate against trusted checkpoints from this inbound turn.
+    // An ambiguous 5 点 must not produce both 17:00 and a second 05:00 wake-up.
+    if ((!userId || userId === context.senderId) && Array.isArray(context.recordedFollowups)) {
+      const match = context.recordedFollowups.find(item => {
+        const diff = Math.abs(Date.parse(item.dueAt) - dueAtMs);
+        return diff < 60_000 || (item.ambiguousClock && diff === 12 * 60 * 60_000);
+      });
+      if (match) return { id: match.id, dueAtMs: Date.parse(match.dueAt), reused: true };
+    }
     if (!Number.isFinite(dueAtMs) || dueAtMs <= Date.now()) {
       throw new Error("Missing a valid time. Use delayMinutes or dueAt like 2026-04-07T21:30+08:00.");
     }

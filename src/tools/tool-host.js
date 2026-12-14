@@ -69,7 +69,17 @@ class ProjectToolHost {
       workspaceRoot: explicitWorkspaceRoot,
       runtimeId: explicitRuntimeId,
     }) || {};
+    // Built-in runtime supplies turn-local metadata. External tools only have
+    // a workspace binding, so never reuse another chat's or an old turn's slot.
+    const age = Date.now() - Date.parse(active.updatedAt);
+    const sameTurn = !context.turnId && !context.systemTurn && age >= 0 && age < 120000
+      && (!context.senderId || context.senderId === active.senderId)
+      && (!context.threadId || context.threadId === active.threadId)
+      && (!explicitWorkspaceRoot || active.workspaceRoot === explicitWorkspaceRoot)
+      && (!explicitRuntimeId || active.runtimeId === explicitRuntimeId);
+    const recordedFollowups = context.recordedFollowups || (sameTurn && active.recordedFollowups);
     return {
+      ...(recordedFollowups?.length ? { recordedFollowups } : {}),
       runtimeId: explicitRuntimeId || normalizeText(active.runtimeId),
       workspaceRoot: explicitWorkspaceRoot || normalizeText(active.workspaceRoot),
       threadId: normalizeText(context.threadId) || normalizeText(active.threadId),
@@ -163,8 +173,10 @@ const PROJECT_TOOLS = [
     async handler({ services, args, context }) {
       const result = await services.reminder.create(args, context);
       return {
-        text: `Reminder queued: ${result.id}`,
-        data: result,
+        text: result.reused
+          ? `Already scheduled at ${new Date(result.dueAtMs + 8 * 3600_000).toISOString().slice(0, 16)}+08:00. No second reminder created.`
+          : `Reminder queued: ${result.id}`,
+        data: { id: result.id, dueAtMs: result.dueAtMs, reused: Boolean(result.reused) },
       };
     },
   },

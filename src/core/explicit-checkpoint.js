@@ -6,7 +6,8 @@ const { DEFAULT_QUIET_HOURS, isWithinQuietHours } = require("./supervision-polic
 // recorded so a mis-parse is immediately visible to the user.
 const LOCAL_TIME_ZONE = "Asia/Shanghai";
 
-const DAY_QUALIFIER = "今天|今晚|今早|今儿|明天|明早|明晚|后天|大后天|上午|早上|早晨|中午|下午|傍晚|晚上|夜里|夜里|凌晨|半夜";
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60_000;
+const DAY_PART = /凌晨|半夜|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|今早|明早|明晚/;
 
 const CHINESE_DIGITS = Object.freeze({
   零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
@@ -110,6 +111,13 @@ function extractExplicitCheckpoint(text, { now = new Date(), quietHours = DEFAUL
   const normalized = typeof text === "string" ? text.trim() : "";
   if (!normalized) return null;
 
+  // Parse the requested clause, not a clock in an earlier retrospective clause.
+  const clauses = normalized.split(/[，。！？,!?；;\n]/);
+  const requested = clauses.find(part => REQUEST_PATTERNS.some(pattern => pattern.test(part))
+    && /点|时|分钟|[:：]/.test(part));
+  const timeText = requested && clauses.some(part => part !== requested &&
+    (RETROSPECTIVE_PATTERNS.some(pattern => pattern.test(part)) || CLOCK_ANNOUNCEMENT_PATTERNS.some(pattern => pattern.test(part))))
+    ? requested : normalized;
   if (requireIntent) {
     const intent = resolveArrangementIntent(normalized);
     if (!intent.ok) return null;
@@ -121,7 +129,7 @@ function extractExplicitCheckpoint(text, { now = new Date(), quietHours = DEFAUL
 
   // Absolute clock times are parsed first: "8点30分后提醒我" mentions a real time
   // and would otherwise be misread as "30 minutes from now" by the relative rule.
-  const absolute = parseAbsoluteClockTime(normalized, now);
+  const absolute = parseAbsoluteClockTime(timeText, now);
   if (absolute) {
     dueAt = absolute.dueAt;
     matchedText = absolute.matchedText;
@@ -129,7 +137,7 @@ function extractExplicitCheckpoint(text, { now = new Date(), quietHours = DEFAUL
   }
 
   if (!dueAt) {
-    const relative = parseRelativeOffset(normalized, now);
+    const relative = parseRelativeOffset(timeText, now);
     if (relative) {
       dueAt = relative.dueAt;
       matchedText = relative.matchedText;
@@ -141,9 +149,8 @@ function extractExplicitCheckpoint(text, { now = new Date(), quietHours = DEFAUL
   const title = taskText ? truncate(taskText, 36) : "按约定时间跟进";
   const canonicalTaskId = `conversation:${normalizeCanonicalTitle(taskText || "follow-up")}`;
 
-  // The user asked for this moment themselves, so it overrides the sleep window
-  // instead of being deferred or dropped. Quiet hours only restrain Aidy's own
-  // impulses, never an explicit request.
+  // A bare 1–11 o'clock is not permission to wake someone in quiet hours.
+  const exemptQuietHours = !absolute?.ambiguous;
   const insideQuietHours = isWithinQuietHours(dueAt, LOCAL_TIME_ZONE, quietHours);
   const announcement = `好，我记下了，${formatDueTime(dueAt, now)}我来找你。`;
 
@@ -153,10 +160,13 @@ function extractExplicitCheckpoint(text, { now = new Date(), quietHours = DEFAUL
     source: "conversation",
     dueAt: dueAt.toISOString(),
     timezone: LOCAL_TIME_ZONE,
-    exemptQuietHours: true,
+    exemptQuietHours,
+    ambiguousClock: Boolean(absolute?.ambiguous),
     explicitClockTime,
     prompt: `用户之前约定在这个时间跟进“${title}”。请结合最近对话自然地询问进展。`,
-    announcement: insideQuietHours
+    announcement: insideQuietHours && !exemptQuietHours
+      ? "时间落在静默时段，请确认是上午还是下午。未确认前不在静默时段打扰。"
+      : insideQuietHours
       ? `${announcement}（这条落在你的静默时段里，是你自己定的，我照发，不会跳过。）`
       : announcement,
   };
@@ -184,15 +194,14 @@ function parseRelativeOffset(text, now) {
 }
 
 function parseAbsoluteClockTime(text, now) {
-  const qualifierMatch = text.match(new RegExp(`(${DAY_QUALIFIER})`));
-  const qualifier = qualifierMatch ? qualifierMatch[1] : "";
-
   let hour = null;
+  let clockIndex = 0;
   let minute = 0;
   let matchedText = "";
 
   const colonForm = text.match(/(\d{1,2})\s*[:：]\s*(\d{1,2})/);
   if (colonForm) {
+    clockIndex = colonForm.index;
     hour = Number(colonForm[1]);
     minute = Number(colonForm[2]);
     matchedText = colonForm[0];
@@ -201,6 +210,7 @@ function parseAbsoluteClockTime(text, now) {
       `([0-9]{1,2}|[零一二两三四五六七八九十]{1,3})\\s*(?:点|时)\\s*(半|一刻|三刻|[0-9]{1,2}|[零一二两三四五六七八九十]{1,3})?`
     ));
     if (pointForm) {
+      clockIndex = pointForm.index;
       hour = parseChineseNumber(pointForm[1]);
       const tail = pointForm[2];
       if (tail === "半") minute = 30;
@@ -217,31 +227,29 @@ function parseAbsoluteClockTime(text, now) {
   if (hour === null || !Number.isFinite(hour) || hour < 0 || hour > 23) return null;
   if (!Number.isFinite(minute) || minute < 0 || minute > 59) return null;
 
-  if (/下午|晚上|今晚|明晚|傍晚|夜里|半夜/.test(qualifier) && hour < 12) hour += 12;
-  if (/中午/.test(qualifier) && hour < 11) hour += 12;
-  if (/凌晨|半夜/.test(qualifier) && hour === 12) hour = 0;
-  if (hour > 23) return null;
+  // Date and day part are independent: 明天下午三点 means tomorrow at 15:00.
+  const prefix = text.slice(0, clockIndex);
+  const day = prefix.match(/大后天|后天|明天|明早|明晚|今天|今晚|今早|今儿/g)?.at(-1) || "";
+  const part = prefix.split(/[，。！？,!?；;\n]/).at(-1).match(DAY_PART)?.[0] || "";
+  const days = /明/.test(day) ? 1 : day === "大后天" ? 3 : day === "后天" ? 2 : 0;
+  if (/下午|晚上|今晚|明晚|傍晚|夜里/.test(part) && hour < 12) hour += 12;
+  if (part === "中午" && hour < 11) hour += 12;
+  // “明晚十二点” is the end of tomorrow, “明天凌晨十二点” its start.
+  if (hour === 12 && /今晚|明晚|晚上|夜里/.test(part)) hour = 24;
+  if (hour === 12 && /凌晨|半夜/.test(part)) hour = 0;
 
-  const dueAt = new Date(now);
-  dueAt.setSeconds(0, 0);
-  dueAt.setHours(hour, minute, 0, 0);
-
-  const startsTomorrow = /明天|明早|明晚/.test(qualifier);
-  if (startsTomorrow) {
-    dueAt.setDate(dueAt.getDate() + 1);
-  } else if (/后天/.test(qualifier) && !/大后天/.test(qualifier)) {
-    dueAt.setDate(dueAt.getDate() + 2);
-  } else if (/大后天/.test(qualifier)) {
-    dueAt.setDate(dueAt.getDate() + 3);
-  } else if (/今天|今晚|今早|今儿|上午|早上|早晨|中午|下午|傍晚|晚上|夜里|凌晨|半夜/.test(qualifier)) {
-    // Anchored to today by the user's own words. If that moment already passed,
-    // roll forward one day rather than firing in the past.
-    if (dueAt <= now) dueAt.setDate(dueAt.getDate() + 1);
-  } else if (dueAt <= now) {
-    dueAt.setDate(dueAt.getDate() + 1);
+  // Use the Shanghai calendar even on a UTC host. Shift for calendar arithmetic
+  // only; stored instants are always UTC. Leading zeroes denote a 24-hour time.
+  const local = new Date(now.getTime() + SHANGHAI_OFFSET_MS);
+  local.setUTCHours(hour, minute, 0, 0);
+  local.setUTCDate(local.getUTCDate() + days);
+  const ambiguous = !part && hour > 0 && hour < 12 && !/^0[0-9]/.test(matchedText);
+  const dueAt = new Date(local.getTime() - SHANGHAI_OFFSET_MS);
+  if (!days && dueAt <= now) {
+    const afternoon = dueAt.getTime() + 12 * 60 * 60_000;
+    dueAt.setTime(ambiguous && afternoon > now ? afternoon : dueAt.getTime() + 24 * 60 * 60_000);
   }
-
-  return { dueAt, matchedText };
+  return { dueAt, matchedText, ambiguous };
 }
 
 /** Parses Arabic or Chinese numerals, including 半 / 十 / 二十一 style forms. */
@@ -278,11 +286,13 @@ function normalizeCanonicalTitle(value) {
 }
 
 function formatDueTime(dueAt, now) {
-  const sameDate = dueAt.getFullYear() === now.getFullYear() && dueAt.getMonth() === now.getMonth() && dueAt.getDate() === now.getDate();
-  const tomorrow = new Date(now); tomorrow.setDate(tomorrow.getDate() + 1);
-  const isTomorrow = dueAt.getFullYear() === tomorrow.getFullYear() && dueAt.getMonth() === tomorrow.getMonth() && dueAt.getDate() === tomorrow.getDate();
-  const time = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(dueAt);
-  return `${sameDate ? "今天" : isTomorrow ? "明天" : `${dueAt.getMonth() + 1}月${dueAt.getDate()}日`}${time}`;
+  const date = new Date(dueAt.getTime() + SHANGHAI_OFFSET_MS);
+  const today = new Date(now.getTime() + SHANGHAI_OFFSET_MS);
+  const day = value => value.toISOString().slice(0, 10);
+  const tomorrow = new Date(today.getTime() + 86400000);
+  const label = day(date) === day(today) ? "今天" : day(date) === day(tomorrow) ? "明天"
+    : (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日";
+  return label + date.toISOString().slice(11, 16);
 }
 
 function truncate(value, length) {
