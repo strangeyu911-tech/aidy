@@ -90,6 +90,9 @@ function createWeixinChannelAdapter(config) {
           text: deliveryChunk,
           contextToken: resolvedToken,
           clientId: `cb-${crypto.randomUUID()}`,
+        }).catch(error => {
+          error.sentChunks = index;
+          throw error;
         });
       })
       .then((result) => {

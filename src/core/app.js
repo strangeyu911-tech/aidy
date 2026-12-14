@@ -1222,6 +1222,7 @@ class CyberbossApp {
           actionRequestText: prepared.originalText || prepared.text || "",
           visionUsage: runtimeTurn.usageAttributions,
           systemTurn,
+          checkin: systemTurn && (isCheckinSystemMessage(prepared.systemMessage) || prepared.systemMessage?.source === "manual"),
         },
         turnCorrelation,
       });
@@ -1875,6 +1876,10 @@ class CyberbossApp {
     if (!prepared) {
       throw new Error("system message could not be prepared");
     }
+    if (isCheckinSystemMessage(message) || message.source === "manual") {
+      const digest = this.proactiveDeliveryLog?.buildUserTurnDigest?.({ senderId: message.senderId });
+      if (digest?.text) prepared.text += "\n\n" + digest.text;
+    }
     const bindingKey = this.runtimeAdapter.getSessionStore().buildBindingKey({
       workspaceId: prepared.workspaceId,
       accountId: this.activeIdentityKey || prepared.accountId,
@@ -2438,7 +2443,12 @@ class CyberbossApp {
         );
       }
     }
-    await this.streamDelivery.handleRuntimeEvent(event);
+    const activeSystemMessage = event?.payload?.threadId
+      ? this.systemMessageByRunKey?.get?.(buildRunKey(event.payload.threadId, event.payload.turnId))
+      : null;
+    const deliveryOutcome = await this.streamDelivery.handleRuntimeEvent(event, {
+      checkin: isCheckinSystemMessage(activeSystemMessage) || activeSystemMessage?.source === "manual",
+    });
     if (!event) {
       return;
     }
@@ -2471,10 +2481,13 @@ class CyberbossApp {
       try {
         this.turnGateStore.releaseThread(event.payload.threadId);
         if (systemMessage && event.type === "runtime.turn.failed") {
+          this.recordSupervisionResult?.(systemMessage, "model_retry");
           this.scheduleSystemMessageRetry(systemMessage, event.payload);
         } else if (systemMessage && event.type === "runtime.turn.completed") {
           this.recordProactiveProviderSuccess();
-          this.logSystemMessageEvent?.("delivered", systemMessage);
+          const outcome = deliveryOutcome || "send_failed";
+          this.recordSupervisionResult?.(systemMessage, outcome);
+          this.logSystemMessageEvent?.(outcome, systemMessage);
         }
         if (completionBindingKey && completionWorkspaceRoot) {
           await this.flushPendingInboundMessages({
@@ -2588,6 +2601,24 @@ class CyberbossApp {
       status: 0,
       contextToken: target.contextToken,
     }).catch(() => {});
+  }
+
+  recordSupervisionResult(message, outcome) {
+    if (!this.supervisionPlanStore || !message?.id) return;
+    const manual = message.id.startsWith("manual-checkin:");
+    if (!manual && !message.id.startsWith("supervision:")) return;
+    const id = manual ? message.id : message.id.slice("supervision:".length);
+    const state = outcome === "delivered" ? "completed" : outcome === "silent" ? "skipped" : "failed";
+    try {
+      const updated = this.supervisionPlanStore.update(id, { state, outcome });
+      if (!updated && manual) {
+        this.supervisionPlanStore.add({ id, state, outcome, title: "立即查岗",
+          source: "manual", dueAt: message.createdAt || new Date().toISOString() });
+      }
+      this.logRuntimeDiagnostic?.("supervision.result", { checkpoint: fingerprint(id), outcome });
+    } catch {
+      this.logger?.warn?.("supervision.result_write_failed", { outcome });
+    }
   }
 
   scheduleSystemMessageRetry(message, error = null) {
@@ -3123,7 +3154,7 @@ function isDeveloperCapabilitySession(app) {
 
 function isCheckinSystemMessage(message) {
   return typeof message?.id === "string"
-    && (message.id.startsWith("checkin:") || message.id.startsWith("supervision:random:"));
+    && (message.source === "random" || message.id.startsWith("checkin:") || message.id.startsWith("supervision:random:"));
 }
 
 function matchesBuiltInCommandPrefix(commandTokens) {

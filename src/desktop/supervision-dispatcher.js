@@ -209,24 +209,24 @@ class SupervisionDispatcher {
     if (!settings.randomCheckinsEnabled || settings.desiredState === "stopped") return null;
     if (settings.desiredState === "quiet" || isWithinQuietHours(now, settings.timezone, settings.quietHours)) return null;
     const existing = this.planStore.list({ state: "pending" }).find((item) => item.source === "random");
-    if (existing) return existing;
     const range = this.checkinConfig.getRange(resolveDefaultCheckinRange());
-    // A night the user never answered must not be rewritten as another night of
-    // the same cadence. Every random checkpoint is re-created the moment the
-    // previous one leaves "pending", so without this the interval is a constant
-    // 15-45 min regardless of whether anyone replied -- that is how 2026-09-23
-    // produced eight unanswered check-ins between 23:43 and 07:57, and why the
-    // 15-45 min "standard" preset was in practice a nonstop knock.
-    //
-    // `lastUserReplyAt` is what makes "unanswered" mean *unanswered* rather than
-    // "the dispatcher enqueued something": the plan store is marked completed at
-    // enqueue time, before the model decides whether to speak.
-    const lastUserReplyAt = this.feedbackStore ? this.feedbackStore.getLastUserReplyAt() : "";
-    const backoff = resolveRandomBackoff(
-      this.planStore.list({ includeRandom: true }).filter((item) => item.source === "random"),
-      now,
-      { lastUserReplyAt },
-    );
+    const lastUserReplyAt = this.feedbackStore?.getLastUserReplyAt() || "";
+    if (existing) {
+      // A user reply during an extended interval restores normal cadence.
+      const reply = Date.parse(lastUserReplyAt);
+      if (reply > Date.parse(existing.createdAt) && Date.parse(existing.dueAt) > now.getTime() + range.maxIntervalMs) {
+        return this.planStore.update(existing.id, {
+          dueAt: new Date(now.getTime() + pickRandomDelay(range.minIntervalMs, range.maxIntervalMs)).toISOString(),
+        });
+      }
+      return existing;
+    }
+    const history = this.planStore.list({ includeRandom: true }).filter(item => item.source === "random");
+    // Give the bridge a chance to report the latest send before choosing
+    // the next interval. A crashed bridge cannot block scheduling forever.
+    if (history.some(item => item.outcome === "queued" &&
+      Math.abs(now.getTime() - Date.parse(item.updatedAt)) < 90_000)) return null;
+    const backoff = resolveRandomBackoff(history, now, { lastUserReplyAt });
     const delay = pickRandomDelay(range.minIntervalMs, range.maxIntervalMs) * backoff.multiplier;
     const checkpoint = this.planStore.add({
       id: `random:${crypto.randomUUID()}`,
@@ -308,32 +308,7 @@ function pickRandomDelay(min, max) {
 const RANDOM_BACKOFF_FREE_STREAK = 2;
 const RANDOM_BACKOFF_MAX_MULTIPLIER = 8;
 
-/**
- * Escalating multiplier for the random check-in interval, derived from the plan
- * plus the last time the user spoke.
- *
- * What "unanswered" means
- * -----------------------
- * The dispatcher marks a checkpoint `completed` the moment it is enqueued — that
- * happens before the model has decided whether to say anything, and long before
- * the user could reply. Inferring "the user ignored me" from that alone made a
- * responsive user indistinguishable from an absent one: every healthy check-in
- * still counted as a knock, so the multiplier reached 8 after five of them and
- * never came back down. Check-ins drifted from 15-45 minutes to 2-6 hours purely
- * because the product worked (P0-06).
- *
- * The fix is one signal: `lastUserReplyAt`, written by the bridge whenever the
- * owner sends anything. A checkpoint that completed *before* the user's last
- * message was answered by definition, and the streak stops there. Silence after
- * the last reply still counts, which is the behaviour the feature was built for.
- *
- * `skipped` checkpoints (quiet hours, superseded, activity in flight) say nothing
- * about the user, so they terminate the streak without extending it — unchanged
- * from before.
- *
- * Half-open on purpose: the streak starts at the newest checkpoint and stops at
- * the first one that is not a blocker, so old traffic cannot inflate it.
- */
+// Only a confirmed send after the user's last message can be unanswered.
 function resolveRandomBackoff(checkpoints, now = new Date(), { lastUserReplyAt = "" } = {}) {
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
   const repliedAtMs = Date.parse(normalizeText(lastUserReplyAt));
@@ -348,7 +323,8 @@ function resolveRandomBackoff(checkpoints, now = new Date(), { lastUserReplyAt =
 
   let streak = 0;
   for (const checkpoint of ordered) {
-    if (!isBlockingOutcome(checkpoint)) break;
+    if (checkpoint.state === "skipped" && checkpoint.outcome !== "silent") break;
+    if (checkpoint.state !== "completed" || checkpoint.outcome !== "delivered") continue;
     // Knocked before the user's last message => the user did respond to it.
     const knockedAtMs = Date.parse(checkpoint?.updatedAt || checkpoint?.createdAt || "") || 0;
     if (hasReply && knockedAtMs <= repliedAtMs) break;
@@ -361,17 +337,6 @@ function resolveRandomBackoff(checkpoints, now = new Date(), { lastUserReplyAt =
   const steps = streak - RANDOM_BACKOFF_FREE_STREAK;
   const multiplier = Math.min(2 ** steps, RANDOM_BACKOFF_MAX_MULTIPLIER);
   return { multiplier, streak, capped: multiplier >= RANDOM_BACKOFF_MAX_MULTIPLIER };
-}
-
-function isBlockingOutcome(checkpoint) {
-  const state = normalizeText(checkpoint?.state);
-  if (state === "completed") return true;
-  if (state !== "failed") return false;
-  const outcome = normalizeText(checkpoint?.outcome);
-  // target_unavailable means there is nobody to reach at all; that is an
-  // infrastructure problem, not the user ignoring check-ins, so it must not be
-  // counted as an unanswered knock.
-  return outcome !== "target_unavailable";
 }
 
 function normalizeText(value) {

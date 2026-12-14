@@ -285,11 +285,9 @@ async function sendText({ baseUrl, token, toUserId, text, contextToken, clientId
   if (!itemList.length) {
     throw new Error("weixin sendText requires non-empty text");
   }
-  const raw = await apiPost({
-    baseUrl,
-    endpoint: "ilink/bot/sendmessage",
-    token,
-    body: JSON.stringify({
+  return sendMessage({
+    baseUrl, token,
+    body: {
       msg: {
         from_user_id: "",
         to_user_id: toUserId,
@@ -299,18 +297,8 @@ async function sendText({ baseUrl, token, toUserId, text, contextToken, clientId
         item_list: itemList,
         context_token: contextToken,
       },
-      base_info: buildBaseInfo(),
-    }),
-    label: "sendMessage",
+    },
   });
-  const parsed = parseJson(raw, "sendMessage");
-  const ret = parsed?.ret;
-  const errcode = parsed?.errcode;
-  if ((ret !== undefined && ret !== 0) || (errcode !== undefined && errcode !== 0)) {
-    const errmsg = typeof parsed?.errmsg === "string" ? parsed.errmsg.trim() : "";
-    throw new Error(`sendMessage ret=${ret ?? ""} errcode=${errcode ?? ""} errmsg=${redactSensitiveText(errmsg)}`);
-  }
-  return parsed;
 }
 
 module.exports = {

@@ -39,7 +39,7 @@ class ConversationStore {
     }
   }
 
-  beginTurn(scope, input, { conversationId = "" } = {}) {
+  beginTurn(scope, input, { conversationId = "", checkin = false } = {}) {
     const normalizedScope = normalizeRuntimeScope(scope);
     const normalizedConversationId = normalizeText(conversationId);
     const conversation = this.getOrCreateConversation(normalizedScope, normalizedConversationId);
@@ -49,6 +49,7 @@ class ConversationStore {
     const turn = {
       id: requireTurnId(this.randomUUID()),
       status: "inflight",
+      ...(checkin ? { checkin: true } : {}),
       input: normalizeMessage(input, "user"),
       assistant: null,
       messages: [],
@@ -281,6 +282,7 @@ function normalizeTurn(value) {
   return {
     id,
     status: status === "committed" && !structurallyCommitted ? "aborted" : status,
+    ...(value.checkin ? { checkin: true } : {}),
     input: normalizeMessage(value.input, "user"),
     assistant,
     messages,
@@ -343,6 +345,13 @@ function findTurn(state, turnId) {
 }
 
 function committedTurnMessages(turn) {
+  // A model commit happens before WeChat accepts the message. Keep the full
+  // record on disk, but rely on the delivery digest for visible check-ins.
+  // Old clients stored untagged system frames in this same conversation.
+  const text = turn.input?.content;
+  if (turn.checkin || (typeof text === "string"
+    && /^(?:\[\d{4}-\d\d-\d\d \d\d:\d\d\]\s*)?系统查岗（你自己的主动触达回合，用户没有说话）/.test(text)
+    && /The user comes to mind again|The user explicitly asked for a check-in right now/.test(text))) return [];
   const ordered = Array.isArray(turn.messages) && turn.messages.length
     ? turn.messages
     : [turn.assistant, ...turn.toolResults].filter(Boolean);

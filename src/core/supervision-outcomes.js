@@ -40,6 +40,12 @@
 const SUPERVISION_OUTCOMES = Object.freeze([
   "", // no outcome recorded yet (fresh checkpoint, or pre-vocabulary file)
   "queued", // handed to the delivery queue
+  "delivered",
+  "silent",
+  "send_failed",
+  "context_expired",
+  "invalid_reply",
+  "model_retry",
   "deferred_quiet_hours", // due inside quiet hours, moved to the window end
   "suppressed_quiet", // user set desiredState=quiet, checkpoint dropped
   "suppressed_quiet_hours", // random check-in dropped inside quiet hours
@@ -67,6 +73,12 @@ const SUPERVISION_OUTCOMES = Object.freeze([
 const SUPERVISION_OUTCOME_LABELS = Object.freeze({
   "": "已记录",
   queued: "已交给艾迪",
+  delivered: "微信已接收",
+  silent: "这次选择不打扰",
+  send_failed: "微信发送失败",
+  context_expired: "微信会话失效，请在微信给艾迪发一句话",
+  invalid_reply: "回复格式异常，未发送",
+  model_retry: "模型未响应，等待重试",
   deferred_quiet_hours: "已顺延到静默结束",
   suppressed_quiet: "静默模式已跳过",
   suppressed_quiet_hours: "静默时段已跳过",

@@ -241,7 +241,9 @@ function createApiRuntimeAdapter({ config = {}, profile, secrets = {}, projectTo
         content: normalizeText(text),
         ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
       };
-      const turn = conversationStore.beginTurn(scope, userMessage, { conversationId: threadId });
+      const turn = conversationStore.beginTurn(scope, userMessage, {
+        conversationId: threadId, checkin: metadata.checkin === true,
+      });
       const conversation = {
         threadId,
         turnId: turn.id,

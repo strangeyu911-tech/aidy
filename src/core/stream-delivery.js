@@ -124,7 +124,7 @@ class StreamDelivery {
     return normalizeReplyTarget(this.replyTargetByBindingKey.get(linked.bindingKey));
   }
 
-  async handleRuntimeEvent(event) {
+  async handleRuntimeEvent(event, { checkin = false } = {}) {
     const threadId = normalizeText(event?.payload?.threadId);
     const turnId = normalizeText(event?.payload?.turnId);
     if (!threadId) {
@@ -177,9 +177,10 @@ class StreamDelivery {
         this.captureTurnCorrelation(state, event.payload);
         state.actionEvidence = event.payload?.actionEvidence || finalizeActionEvidence(state.actionEvidenceLedger, state.actionRequest);
         this.captureTurnCompletionText(state, event.payload.text);
+        state.checkin = checkin;
         await this.flush(state, { force: true });
         this.disposeRunState(state.runKey);
-        return;
+        return state.systemOutcome;
       }
       case "runtime.turn.failed": {
         const state = this.ensureRunState(threadId, turnId);
@@ -411,14 +412,17 @@ class StreamDelivery {
     }
 
     const replyText = buildReplyText(state, { completedOnly: false });
+    state.systemOutcome = "send_failed";
     const resolved = resolveSystemReplyDelivery(replyText, this.systemReplyPolicy);
     if (resolved.kind === "silent") {
+      state.systemOutcome = "silent";
       this.markAllItemsSent(state);
       this.logReplySkipped(state, "silent", "system_reply");
       return;
     }
 
     if (resolved.kind !== "send_message") {
+      state.systemOutcome = "invalid_reply";
       this.logReplySkipped(state, normalizeSuppressionReason(resolved.reason), "system_reply");
       return;
     }
@@ -446,8 +450,8 @@ class StreamDelivery {
     state.sendChain = state.sendChain.then(async () => {
       await this.sendSystemReply(state, guardedMessage);
       this.markAllItemsSent(state);
-    }).catch((error) => {
-      console.error(`[cyberboss] failed to deliver system reply thread=${state.threadId}: ${error.message}`);
+    }).catch(() => {
+      this.logDiagnostic("system.delivery_failed", { ...this.stateDiagnosticContext(state), outcome: state.systemOutcome });
     });
 
     await state.sendChain;
@@ -524,7 +528,8 @@ class StreamDelivery {
           ...base,
           latencyMs: Date.now() - startedAt,
           failureClass: normalizeText(error?.name) || "Error",
-          failureCode: normalizeText(error?.code) || normalizeNumericCode(error?.ret) || normalizeNumericCode(error?.errcode) || "SEND_FAILED",
+          failureCode: normalizeText(error?.code) || normalizeNumericCode(error?.ret) || normalizeNumericCode(error?.errcode) || (/^[A-Z_]{3,40}$/.test(error?.cause?.code) && error.cause.code) || "SEND_FAILED",
+          httpStatus: Number.isInteger(error?.httpStatus) ? error.httpStatus : null,
           apiStatus: summarizeProviderResult(error),
         });
         throw error;
@@ -535,7 +540,15 @@ class StreamDelivery {
       this.notifySystemReplyDelivered(state, payload.text, kind, initialTarget);
       return;
     } catch (error) {
-      const retryTarget = this.resolveRetriableReplyTarget(initialTarget, error);
+      let retryTarget = error?.sentChunks > 0 ? null : this.resolveRetriableReplyTarget(initialTarget, error);
+      // Only retry a pre-connect failure for the first chunk. A lost response
+      // could mean the provider already accepted the message.
+      if (!retryTarget && state.checkin && error?.sentChunks === 0
+          && ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"].includes(error?.cause?.code)) {
+        await new Promise(resolve => setTimeout(resolve, this.sameTokenRetryDelayMs));
+        retryTarget = initialTarget;
+      }
+      if (state.checkin && isSystemReplyContextFailure(error)) state.systemOutcome = "context_expired";
       if (!retryTarget) {
         const deferred = await this.deferSystemReply(state, payload.text, error, kind);
         if (deferred) {
@@ -543,18 +556,7 @@ class StreamDelivery {
         }
         throw error;
       }
-      console.warn(
-        `[cyberboss] system reply retrying with refreshed context token thread=${state.threadId} user=${retryTarget.userId}`
-      );
       try {
-        const retryPayload = {
-          userId: retryTarget.userId,
-          text: payload.text,
-          contextToken: retryTarget.contextToken,
-        };
-        if (payload.preserveBlock) {
-          retryPayload.preserveBlock = true;
-        }
         await send(retryTarget, true);
         state.replyTarget = retryTarget;
         if (state.bindingKey) {
@@ -566,6 +568,7 @@ class StreamDelivery {
         }
         this.notifySystemReplyDelivered(state, payload.text, kind, retryTarget);
       } catch (retryError) {
+        if (state.checkin) state.systemOutcome = isSystemReplyContextFailure(retryError) ? "context_expired" : "send_failed";
         const deferred = await this.deferSystemReply(state, payload.text, retryError, kind);
         if (deferred) {
           return;
@@ -584,6 +587,7 @@ class StreamDelivery {
     if (kind !== "system_reply") {
       return;
     }
+    state.systemOutcome = "delivered";
     try {
       this.onSystemReplyDelivered?.({
         threadId: normalizeText(state?.threadId),
@@ -625,6 +629,8 @@ class StreamDelivery {
   }
 
   async deferSystemReply(state, text, error, kind = "plain_reply") {
+    // A stale check-in must never prefix a later conversation.
+    if (state.checkin) return false;
     if (typeof this.onDeferredSystemReply !== "function") {
       return false;
     }
@@ -931,7 +937,7 @@ function summarizeProviderResult(value) {
   const source = value && typeof value === "object" ? value : {};
   const ret = normalizeNumericCode(source.ret);
   const errcode = normalizeNumericCode(source.errcode);
-  const rpcCode = errcode !== "" ? errcode : ret;
+  const rpcCode = errcode !== "" && errcode !== 0 ? errcode : ret !== "" ? ret : errcode;
   return {
     rpcCode: rpcCode === "" ? null : rpcCode,
     rpcSuccess: rpcCode === "" ? null : Number(rpcCode) === 0,

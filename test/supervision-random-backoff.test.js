@@ -18,13 +18,13 @@ const { SupervisionFeedbackStore } = require("../src/core/supervision-feedback-s
 const MINUTE = 60_000;
 const T0 = Date.parse("2026-09-01T02:00:00.000Z");
 
-/** A completed random checkpoint that the dispatcher enqueued at `atMs`. */
+/** A completed random checkpoint that the provider accepted at `atMs`. */
 function knocked(atMs) {
   return {
     id: `random:${atMs}`,
     source: "random",
     state: "completed",
-    outcome: "queued",
+    outcome: "delivered",
     createdAt: new Date(atMs).toISOString(),
     updatedAt: new Date(atMs).toISOString(),
   };

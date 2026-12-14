@@ -540,7 +540,7 @@ function resolveNextRandomCheckinMinutes() {
 function countTodayDispatched() {
   const today = new Date();
   return planStore.list({ includeRandom: true }).filter((item) => {
-    if (item.state !== "completed" || item.outcome !== "queued") return false;
+    if (item.state !== "completed" || item.outcome !== "delivered" || !["manual", "random"].includes(item.source)) return false;
     const when = new Date(item.updatedAt);
     return when.getFullYear() === today.getFullYear()
       && when.getMonth() === today.getMonth()

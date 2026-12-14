@@ -389,14 +389,14 @@ test("random backoff leaves the interval alone for a single missed window", () =
   const now = new Date("2026-09-23T08:00:00.000Z");
   assert.deepEqual(resolveRandomBackoff([], now), { multiplier: 1, streak: 0, capped: false });
   assert.deepEqual(
-    resolveRandomBackoff(randomHistory([{ state: "completed", outcome: "queued" }], now), now),
+    resolveRandomBackoff(randomHistory([{ state: "completed", outcome: "delivered" }], now), now),
     { multiplier: 1, streak: 1, capped: false },
   );
   // The free streak is 2, so the second one still must not stretch anything.
   assert.deepEqual(
     resolveRandomBackoff(randomHistory([
-      { state: "completed", outcome: "queued" },
-      { state: "completed", outcome: "queued" },
+      { state: "completed", outcome: "delivered" },
+      { state: "completed", outcome: "delivered" },
     ], now), now),
     { multiplier: 1, streak: 2, capped: false },
   );
@@ -405,7 +405,7 @@ test("random backoff leaves the interval alone for a single missed window", () =
 test("random backoff stretches exponentially once check-ins go unanswered", () => {
   const now = new Date("2026-09-23T08:00:00.000Z");
   const run = (count) => resolveRandomBackoff(
-    randomHistory(Array.from({ length: count }, () => ({ state: "completed", outcome: "queued" })), now),
+    randomHistory(Array.from({ length: count }, () => ({ state: "completed", outcome: "delivered" })), now),
     now,
   );
   assert.equal(run(3).multiplier, 2);
@@ -419,16 +419,16 @@ test("dispatcher-dropped checkpoints neither extend nor reset the streak", () =>
   // A pending arrival means real user activity, so the streak is over.
   assert.equal(resolveRandomBackoff(randomHistory([
     { state: "skipped", outcome: "pending_activity" },
-    { state: "completed", outcome: "queued" },
-    { state: "completed", outcome: "queued" },
-    { state: "completed", outcome: "queued" },
+    { state: "completed", outcome: "delivered" },
+    { state: "completed", outcome: "delivered" },
+    { state: "completed", outcome: "delivered" },
   ], now), now).multiplier, 1);
   // Quiet hours are the dispatcher's own decision, not the user ignoring us.
   assert.equal(resolveRandomBackoff(randomHistory([
     { state: "skipped", outcome: "suppressed_quiet_hours" },
-    { state: "completed", outcome: "queued" },
-    { state: "completed", outcome: "queued" },
-    { state: "completed", outcome: "queued" },
+    { state: "completed", outcome: "delivered" },
+    { state: "completed", outcome: "delivered" },
+    { state: "completed", outcome: "delivered" },
   ], now), now).multiplier, 1);
 });
 
@@ -441,17 +441,17 @@ test("an unreachable target is not treated as an unanswered check-in", () => {
     { state: "failed", outcome: "target_unavailable" },
     { state: "failed", outcome: "target_unavailable" },
   ], now), now).multiplier, 1);
-  // A generic failure is a real unanswered knock.
+  // A generic failure is not a delivered message.
   assert.equal(resolveRandomBackoff(randomHistory([
     { state: "failed", outcome: "" },
     { state: "failed", outcome: "" },
     { state: "failed", outcome: "" },
-  ], now), now).multiplier, 2);
+  ], now), now).multiplier, 1);
 });
 
 test("the scheduler applies the backoff multiplier to the configured interval", async () => {
   const now = new Date("2026-09-23T08:00:00.000Z");
-  const finished = randomHistory(Array.from({ length: 6 }, () => ({ state: "completed", outcome: "queued" })), now);
+  const finished = randomHistory(Array.from({ length: 6 }, () => ({ state: "completed", outcome: "delivered" })), now);
   const added = [];
   const planStore = {
     due: () => [],

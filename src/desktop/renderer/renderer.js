@@ -32,6 +32,12 @@ const WECHAT_LOGIN_POLL_MS = 2_000;
 const OUTCOME_LABELS = Object.freeze({
   "": "已记录",
   queued: "已交给艾迪",
+  delivered: "微信已接收",
+  silent: "这次选择不打扰",
+  send_failed: "微信发送失败",
+  context_expired: "微信会话失效，请在微信给艾迪发一句话",
+  invalid_reply: "回复格式异常，未发送",
+  model_retry: "模型未响应，等待重试",
   deferred_quiet_hours: "已顺延到静默结束",
   suppressed_quiet: "静默模式已跳过",
   suppressed_quiet_hours: "静默时段已跳过",
@@ -84,6 +90,19 @@ document.addEventListener("DOMContentLoaded", async () => {
   renderSnapshot(await api.getSnapshot());
   updateDate();
   setInterval(updateDate, 60000);
+  // Checkpoints are finalized by the bridge in another process.
+  setInterval(async () => {
+    if (document.hidden || !$("#view-control.active") || !snapshot) return;
+    try {
+      const next = await api.getSnapshot();
+      if (JSON.stringify(snapshot.supervision) === JSON.stringify(next.supervision)) return;
+      snapshot.supervision = next.supervision;
+      renderRecent(next.supervision.recent);
+      renderSupervisionSummary();
+      renderCheckpointRandomStatus();
+      renderCheckpoints(next.supervision.checkpoints);
+    } catch { /* keep the last snapshot during shutdown */ }
+  }, 5000);
 });
 
 function updateDate() {
@@ -584,6 +603,14 @@ function renderCheckpointRandomStatus() {
   const random = snapshot.supervision.random;
   const element = $("#checkpoint-random-status");
   if (!element) return;
+  const last = snapshot.supervision.recent.find(item =>
+    ["random", "manual"].includes(item.source) && ["delivered", "send_failed", "context_expired"].includes(item.outcome));
+  if (last && last.outcome !== "delivered" && Date.now() - Date.parse(last.updatedAt) < 24 * 60 * 60_000) {
+    element.textContent = last.outcome === "context_expired"
+      ? "上次查岗没发出去。请在微信里给艾迪发一句话，刷新会话。"
+      : "上次查岗发送失败，已跳过这条消息。可在最近动态查看。";
+    return;
+  }
   if (random.enabled) {
     element.textContent = "切换到静默模式即可暂停主动查岗。";
   } else {
@@ -597,7 +624,7 @@ function renderSupervisionSummary() {
   if (!element) return;
   const parts = [
     `静默 ${quiet.enabled ? `${quiet.start}-${quiet.end}` : "未启用"}`,
-    `今天已主动查岗 ${snapshot.supervision.todayDispatched || 0} 次`,
+    `今天微信已接收查岗 ${snapshot.supervision.todayDispatched || 0} 次`,
   ];
   element.textContent = parts.join(" · ");
 }
@@ -1565,7 +1592,7 @@ function showToast(text) {
 
 function hideToast() { clearTimeout(undoTimer); $("#toast").classList.add("hidden"); previousMode = null; }
 function formatDateTime(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date); }
-function sourceLabel(source) { return ({ conversation: "对话安排", context: "情境推断", zhijiantime: "指尖时光", system_report: "系统报表", random: "随机查岗" })[source] || source; }
+function sourceLabel(source) { return ({ conversation: "对话安排", context: "情境推断", zhijiantime: "指尖时光", system_report: "系统报表", random: "随机查岗", manual: "手动查岗" })[source] || source; }
 function outcomeLabel(outcome) { return OUTCOME_LABELS[outcome] || outcome || OUTCOME_LABELS[""]; }
 function reportStatusLabel(status) { return ({ generated: "已生成", empty: "当天暂无记录", pending: "等待生成", running: "正在生成", failed: "生成失败", paused: "已暂停" })[status] || status || "未知状态"; }
 function escapeHtml(value) { return String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char]); }

@@ -4,7 +4,7 @@ const path = require("path");
 const { AtomicJsonStore } = require("./atomic-json-store");
 const { SUPERVISION_OUTCOME_SET: OUTCOMES } = require("./supervision-outcomes");
 
-const SOURCES = new Set(["random", "conversation", "context", "zhijiantime", "system_report"]);
+const SOURCES = new Set(["manual", "random", "conversation", "context", "zhijiantime", "system_report"]);
 const STATES = new Set(["pending", "completed", "superseded", "skipped", "failed"]);
 
 class SupervisionPlanStore {
@@ -50,6 +50,9 @@ class SupervisionPlanStore {
       ...plan,
       checkpoints: plan.checkpoints.map((checkpoint) => {
         if (checkpoint.id !== id) return checkpoint;
+        // The bridge can finish between enqueue() and the scheduler's update.
+        // A late queue acknowledgement must not erase the delivery outcome.
+        if (requestedOutcome === "queued" && checkpoint.state !== "pending") return checkpoint;
         updated = normalizeCheckpoint({ ...checkpoint, ...patch, id, updatedAt: new Date().toISOString() });
         return updated || checkpoint;
       }),
