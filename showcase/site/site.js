@@ -22,6 +22,15 @@ function switcher(selector, render, index = 0) {
   buttons(selector).forEach((b, i) => (b.onclick = () => update(i)));
   update(index);
 }
+// Only reveal unfinished community panels in the explicit design preview.
+if (new URLSearchParams(location.search).get("preview") === "community") {
+  $("#community").hidden = false;
+}
+const header = $("header");
+const updateBar = () => header.classList.toggle("scrolled", window.scrollY > 32);
+updateBar();
+window.addEventListener("scroll", updateBar, { passive: true });
+
 const scheme = $('[name="color-scheme"]');
 const themes = ["light", "dark", "light dark"];
 switcher(
@@ -29,8 +38,7 @@ switcher(
   (i) => {
     scheme.content = themes[i];
     try {
-      if (i === 2) localStorage.removeItem("aidy-scheme");
-      else localStorage.setItem("aidy-scheme", themes[i]);
+      localStorage.setItem("aidy-scheme", themes[i]);
     } catch {}
   },
   themes.indexOf(scheme.content),
@@ -355,10 +363,10 @@ $("#taskForm").onsubmit = (e) => {
 };
 reset();
 $("#try").onclick = (e) => {
-  if (matchMedia("(max-width:760px)").matches) {
-    e.preventDefault();
-    revealChat();
-  }
+  e.preventDefault();
+  const messenger = $("#messenger");
+  messenger.focus({ preventScroll: true });
+  messenger.scrollIntoView({ block: "center" });
   if (!waiting) {
     change(0);
     $("#messenger").classList.remove("nudge");

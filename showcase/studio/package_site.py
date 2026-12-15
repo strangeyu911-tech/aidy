@@ -12,7 +12,7 @@ from prepare_release import LICENSE, check
 BASE = Path(__file__).resolve().parents[1]
 SITE = BASE / "site"
 ASSETS = """index.html style.css site.js story.txt aidy.svg aidy.png me.png
-companion.webp desktop.png report.png poster.jpg share.jpg Aidy.mp4 OFL.txt""".split() + [LICENSE]
+twilight.webp companion.webp desktop.png report.png poster.jpg share.jpg Aidy.mp4 OFL.txt""".split() + [LICENSE]
 
 
 class Preview(SimpleHTTPRequestHandler):

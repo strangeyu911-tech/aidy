@@ -90,13 +90,22 @@ const url = process.argv[2] || pathToFileURL(path.resolve(__dirname, "../site/in
         if (bad.length) errors.push([width, label, bad]);
       }
       await layout("home");
+      assert.equal(await p.locator("#community").isVisible(), false);
+      assert.match(await p.locator(".signature").innerText(), /名字取自 ADHD/);
+      assert.equal(await p.locator("footer nav a").count(), 5);
+      assert.ok(await p.evaluate(() => [...document.querySelectorAll('a[href^="#"]')]
+        .every(link => document.getElementById(link.hash.slice(1)))));
+      assert.equal(await p.locator(".wordmark").isVisible(), true);
       const shot = (name) => p.screenshot({ path: path.join(dir, name + width + ".jpg"), quality: 94 });
       await shot("checked");
+      await p.locator("#try").click();
+      const choices = await p.locator("#choices").boundingBox();
+      assert.ok(choices.y > 65 && choices.y + choices.height <= height + 1,
+        "Follow-up options are out of view at " + width + ": " + JSON.stringify(choices));
       if ([1440, 390, 320].includes(width)) {
         const click = (s) => p.locator(s).first().click();
         const option = (i) => p.locator("#choices button").nth(i).click();
         const page = (i) => p.locator("#pages button").nth(i).click();
-        await click("#try");
         await option(width === 320 ? 0 : width === 1440 ? 1 : 2);
         await p.waitForSelector("#choices button:nth-of-type(2)");
         assert.equal(
@@ -160,6 +169,24 @@ const url = process.argv[2] || pathToFileURL(path.resolve(__dirname, "../site/in
         await p.locator("#start").screenshot({path:path.join(dir, "install-" + width + ".png")});
         if (width === 1440) await checkDownloads(p);
       }
+      await p.locator('footer a[href="#faq"]').click();
+      assert.equal(new URL(p.url()).hash, "#faq");
+      const preview = new URL(url);
+      preview.searchParams.set("preview", "community");
+      preview.hash = "community";
+      await p.goto(preview.href);
+      for (const panel of ["#group", "#support"]) {
+        const button = p.locator(panel + " summary");
+        await button.click();
+        assert.ok(await p.locator(panel + " .placeholder").isVisible());
+        assert.match(await p.locator(panel + " .scan").innerText(), /当前预览无法/);
+      }
+      await layout("community");
+      await p.locator("#support summary").press("Enter");
+      assert.equal(await p.locator("#support .scan").isVisible(), false);
+      assert.ok(await p.locator("#group .scan").isVisible());
+      await p.locator(".colophon a").click();
+      assert.equal(new URL(p.url()).hash, "#home");
       await p.close();
       console.log("checked", width);
     }

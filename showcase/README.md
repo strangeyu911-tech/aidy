@@ -4,11 +4,15 @@
 
 [矢量图标](site/aidy.svg) · [透明 PNG](site/aidy.png) · [Windows 多尺寸图标](Aidy.ico)
 
-[浅色预览](preview.jpg) · [深色预览](night.jpg) · [分享封面](site/share.jpg)
+[浅色预览](preview.jpg) · [深色预览](night.jpg) · [分享封面](site/share.jpg) · [页尾](footer.jpg) · [内测与赞赏预览](community.jpg)
 
 ## 交互演示
 
 访客可以选择多久后回来问、告诉 Aidy 现在的进度，再看它如何跟进。网页把等待压缩到三秒。短片用同一份作品集串起日程、实际投入和次日回顾。
+
+首屏的月亮、十分钟刻度与页尾字标互相呼应。首次打开采用深色。选择浅色、深色或跟随系统后，浏览器会记住偏好。
+
+内测群、赞赏码均未开放，仅在 [预览模式](site/index.html?preview=community#community) 展示不可扫码的占位图。开启相应入口前，在 `#group` 或 `#support` 中换入真实图片和说明，将相应图片加入 `package_site.py` 的文件清单，并同步更新显示条件和验收脚本。
 
 ## 发布
 
@@ -39,7 +43,7 @@ python -B showcase/studio/package_site.py
 
 ## 素材边界
 
-- Aidy 的宣传图标将聊天气泡、表盘、消息提醒组合成一枚图标，矢量源文件为 `site/aidy.svg`，影片使用同图导出的 `site/aidy.png`。微信模拟对话里的用户头像 `site/me.png` 为用户提供的原图。小猫抱钟插画与影片风景为本项目生成，夜景为原创矢量绘图，音乐、交互音效和动效为本次编写。参考作品仅用于研究节奏与叙事，未复用其代码、音频、画面或产品素材。
+- Aidy 的宣传图标将聊天气泡、表盘、消息提醒组合成一枚图标，矢量源文件为 `site/aidy.svg`，影片使用同图导出的 `site/aidy.png`。微信模拟对话里的用户头像 `site/me.png` 为用户提供的原图。小猫抱钟插画与影片风景为本项目生成，首屏暮色湖景由 Canvas 程序绘制，陪伴模式的夜景与页尾字标为原创矢量绘图，音乐、交互音效和动效为本次编写。参考作品仅用于研究节奏与叙事，未复用其代码、音频、画面或产品素材。
 - 对话、活动与时间线均为虚构。控制中心由仓库 HTML / CSS 加载示例状态呈现，日报由调度器和现有日报模板渲染。影片包含示意交互，并非微信实录。
 - 轻量日程表示指尖时光接入后的安排视图，轻量时间日志根据时间线设计。没有宣称自带两款完整应用或被动监测所有活动。
 - 第 41–55 秒和网页「长期陪伴」是愿景。没有已验证的按天数自动学习承诺。
@@ -56,6 +60,7 @@ node showcase/studio/fixtures.cjs
 python showcase/studio/score.py
 node showcase/studio/render.cjs --sample
 node showcase/studio/render.cjs
+node showcase/studio/twilight.cjs
 node showcase/studio/preview.cjs
 node showcase/studio/verify.cjs
 python showcase/studio/package_site.py
