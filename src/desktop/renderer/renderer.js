@@ -189,8 +189,6 @@ function bindControls() {
     const existing = modelProfiles.find(item => item.providerId === "magpie-workbuddy");
     if (existing) {
       openProfileEditor(existing.id);
-      $("#profile-model-search").value = "";
-      void refreshProfileModels();
       return;
     }
     openProfileEditor();
@@ -207,6 +205,13 @@ function bindControls() {
   $("#profile-ownership").addEventListener("change", renderProfileFields);
   $("#profile-provider").addEventListener("change", applyProviderDefaults);
   $("#profile-model-search").addEventListener("input", renderModelOptions);
+  $("#profile-magpie-select").addEventListener("change", (event) => {
+    if (!event.target.value) return;
+    $("#profile-model-id").value = event.target.value;
+    $("#profile-model-id").dispatchEvent(new Event("input"));
+    $("#profile-model-search").value = "";
+    renderModelOptions();
+  });
   $("#profile-name").addEventListener("input", renderProfileEditorStatus);
   $("#profile-model-id").addEventListener("input", () => {
     $("#profile-test-result").classList.add("hidden");
@@ -215,7 +220,7 @@ function bindControls() {
   $("#profile-model-id").addEventListener("change", selectOpenCodeProviderForModel);
   $("#profile-codebuddy-model-select").addEventListener("change", selectCodeBuddyModel);
   $("#profile-codebuddy-custom-model-id").addEventListener("input", selectCodeBuddyCustomModel);
-  $("#refresh-profile-models").addEventListener("click", refreshProfileModels);
+  $("#refresh-profile-models").addEventListener("click", () => refreshProfileModels());
   $("#test-model-profile").addEventListener("click", testModelProfile);
   $("#activate-model-profile").addEventListener("click", activateModelProfile);
   $("#reopen-model-guide").addEventListener("click", toggleModelGuide);
@@ -942,6 +947,7 @@ function openProfileEditor(profileId = "") {
     profileId: editorProfile?.id || "",
   });
   loadedModels = [];
+  $("#profile-model-search").value = "";
   $("#profile-id").value = editorProfile?.id || "";
   $("#profile-name").value = editorProfile?.name || "我的 WorkBuddy";
   $("#profile-runtime").value = editorProfile?.runtimeId || "codebuddy";
@@ -952,7 +958,7 @@ function openProfileEditor(profileId = "") {
   $("#profile-base-url").value = editorProfile?.baseUrl || "";
   $("#profile-model-id").value = editorProfile?.modelId || "auto";
   $("#profile-codebuddy-custom-model-id").value = "";
-  renderCodeBuddyModelSelect();
+  renderModelOptions();
   $("#profile-api-key").value = "";
   $("#profile-service-password").value = "";
   $("#profile-sensitive-headers").value = "";
@@ -963,6 +969,7 @@ function openProfileEditor(profileId = "") {
   renderModelSettingsView();
   renderProfileEditorStatus();
   $("#model-profile-editor").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (editorProfile?.providerId === "magpie-workbuddy") return refreshProfileModels(editorProfile);
 }
 
 function closeProfileEditor() {
@@ -989,7 +996,6 @@ function renderProfileFields() {
   $("#profile-sensitive-headers-row").classList.toggle("hidden", external || isCompatibilityRuntime);
   $("#profile-provider-row").classList.toggle("hidden", isCodeBuddy);
   $("#profile-model-picker").classList.toggle("hidden", false);
-  $("#profile-model-id-row").classList.toggle("hidden", isCodeBuddy);
   $("#profile-codebuddy-model-row").classList.toggle("hidden", !isCodeBuddy);
   $("#profile-codebuddy-custom-model").classList.toggle("hidden", !isCodeBuddy);
   const provider = $("#profile-provider");
@@ -1006,6 +1012,10 @@ function renderProfileFields() {
   }
   if ([...provider.options].some((option) => option.value === previous)) provider.value = previous;
   const strict = isOpenCode || ["openrouter", "magpie-workbuddy"].includes(provider.value);
+  const magpie = runtimeId === "builtin-api" && provider.value === "magpie-workbuddy";
+  $("#profile-model-id-row").classList.toggle("hidden", isCodeBuddy || magpie);
+  $("#profile-magpie-row").classList.toggle("hidden", !magpie);
+  if (magpie) renderModelOptions();
   $("#profile-model-help").textContent = isCodeBuddy
     ? "模型下拉显示 WorkBuddy 的名称，保存和测试使用对应的真实模型 ID。点击“刷新模型”获取当前账号可用模型。"
     : strict ? "此运行方式必须从最新实时目录选择模型，不能使用手动 ID。" : "可从目录选择；目录不可用时也可以手动填写模型 ID。";
@@ -1135,6 +1145,7 @@ function applyProviderDefaults() {
     $("#profile-model-id").value = "";
   }
   loadedModels = [];
+  $("#profile-model-search").value = "";
   renderModelOptions();
   const preset = runtimeOptions.providers.find((item) => item.id === $("#profile-provider").value);
   if (preset?.defaultBaseUrl && !$("#profile-base-url").value) $("#profile-base-url").value = preset.defaultBaseUrl;
@@ -1155,13 +1166,15 @@ async function saveModelDraft(event) {
   }
 }
 
-async function refreshProfileModels() {
+async function refreshProfileModels(existing = null) {
   const button = $("#refresh-profile-models");
   button.disabled = true;
   setProfileResult("正在实时刷新模型目录…", false);
   try {
-    const saved = await persistEditor({ includeSecrets: true, allowStrictWithoutCatalog: true });
-    const result = await api.refreshModels(saved.id, { query: $("#profile-model-search").value });
+    const saved = existing || await persistEditor({ includeSecrets: true, allowStrictWithoutCatalog: true });
+    const result = await api.refreshModels(saved.id, { query: saved.providerId === "magpie-workbuddy" ? "" : $("#profile-model-search").value });
+    if (saved.providerId === "magpie-workbuddy" && (editorProfile?.id !== saved.id
+      || $("#profile-provider").value !== saved.providerId || $("#profile-runtime").value !== "builtin-api")) return;
     loadedModels = result.models || [];
     renderProfileFields();
     renderModelOptions();
@@ -1188,6 +1201,20 @@ async function refreshProfileModels() {
 
 function renderModelOptions() {
   const query = $("#profile-model-search").value.trim().toLowerCase();
+  if ($("#profile-provider").value === "magpie-workbuddy" && $("#profile-runtime").value === "builtin-api") {
+    const select = $("#profile-magpie-select");
+    const current = $("#profile-model-id").value;
+    const options = modelSettingsModelPicker.magpieOptions(loadedModels, query);
+    select.replaceChildren(...options.map(({ id, label }) => new Option(label, id)));
+    select.disabled = !options.length;
+    if (!options.some(item => item.id === current)) {
+      const hint = options.length ? "请选择模型" : loadedModels.length ? "没有匹配的模型" : (current ? current + " · 请刷新模型" : "请刷新模型");
+      select.prepend(new Option(hint, ""));
+      select.options[0].disabled = true;
+      select.value = "";
+    } else select.value = current;
+    return;
+  }
   const filtered = loadedModels.filter((model) => !query || `${model.id} ${model.name} ${model.providerId}`.toLowerCase().includes(query)).slice(0, 1000);
   $("#profile-model-options").innerHTML = filtered.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(`${model.providerId ? `${model.providerId} · ` : ""}${model.name || model.id}`)}</option>`).join("");
   renderCodeBuddyModelSelect();
@@ -1295,7 +1322,7 @@ async function activateExistingProfile(id) {
 }
 
 async function testExistingProfile(id) {
-  openProfileEditor(id);
+  await openProfileEditor(id);
   await testModelProfile();
 }
 

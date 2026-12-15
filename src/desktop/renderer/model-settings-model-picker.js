@@ -35,7 +35,14 @@
 
   function normalizeText(value) { return typeof value === "string" ? value.trim() : ""; }
 
-  const api = { DEFAULT_CODEBUDDY_MODEL, buildCodeBuddyModelOptions, normalizeModelOption };
+  function magpieOptions(models, query = "") {
+    const terms = query.trim().toLowerCase().split(/\s+/);
+    return models.map(normalizeModelOption).filter(model => model?.id.startsWith("workbuddy/"))
+      .filter(({ id, label }) => terms.every(term => (id + " " + label).toLowerCase().includes(term)))
+      .map(({ id, label }) => ({ id, label: label === id ? id : label + " · " + id }));
+  }
+
+  const api = { DEFAULT_CODEBUDDY_MODEL, buildCodeBuddyModelOptions, normalizeModelOption, magpieOptions };
   global.cyberbossModelSettingsModelPicker = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 }(typeof window !== "undefined" ? window : globalThis));
