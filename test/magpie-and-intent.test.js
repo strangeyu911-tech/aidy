@@ -4,6 +4,16 @@ const assert = require("node:assert/strict");
 const { CyberbossApp } = require("../src/core/app");
 const { extractExplicitCheckpoint } = require("../src/core/explicit-checkpoint");
 const { magpieOptions } = require("../src/desktop/renderer/model-settings-model-picker");
+const { normalizeModels } = require("../src/adapters/runtime/api/protocol-client");
+
+test("Magpie verification honors input modalities independently of image output", () => {
+  const models = normalizeModels([
+    { id: "workbuddy/deepseek-v4.1-flash", modalities: { input: ["text", "image"], output: ["text"] } },
+    { id: "workbuddy/text", modalities: { input: ["text"], output: ["image"] } },
+    { id: "workbuddy/unknown" },
+  ], "magpie-workbuddy");
+  assert.deepEqual(models.map(m => m.inputModalities), [["text", "image"], ["text"], []]);
+});
 
 test("past activity and commentary do not schedule explicit or inferred follow-ups", () => {
   const app = { desktopStateStore: { get: () => ({}) }, supervisionPlanStore: {

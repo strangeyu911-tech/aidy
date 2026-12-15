@@ -404,7 +404,9 @@ function normalizeModels(values, providerId) {
     const id = normalizeText(value?.id || value?.name || value?.model);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const modalities = value?.inputModalities || value?.input_modalities || value?.architecture?.input_modalities || [];
+    // Magpie exposes nested modalities. Keep verification in sync with the picker.
+    const modalities = value?.inputModalities || value?.input_modalities
+      || value?.architecture?.input_modalities || value?.modalities?.input || [];
     models.push({
       id: id.replace(/^models\//, ""),
       name: normalizeText(value?.displayName || value?.name) || id.replace(/^models\//, ""),
