@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-label="Aidy">
+  <defs>
+    <linearGradient id="porcelain" x1=".35" y1="0" x2=".6" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#efedf8"/>
+    </linearGradient>
+    <linearGradient id="puff" x1=".27" y1="0" x2=".65" y2="1">
+      <stop stop-color="#b6a4ff"/><stop offset=".4" stop-color="#8969ff"/><stop offset=".86" stop-color="#6845ed"/><stop offset="1" stop-color="#5e3bdc"/>
+    </linearGradient>
+    <linearGradient id="bevel" x2=".13" y2="1">
+      <stop stop-color="#fff" stop-opacity=".72"/><stop offset=".56" stop-color="#ac8eff" stop-opacity=".25"/><stop offset="1" stop-color="#4624ae" stop-opacity=".5"/>
+    </linearGradient>
+    <radialGradient id="ping" cx=".35" cy=".15" r=".83">
+      <stop stop-color="#ffe3a3"/><stop offset=".42" stop-color="#ffb555"/><stop offset="1" stop-color="#ff7848"/>
+    </radialGradient>
+    <filter id="lift" x="-45%" y="-45%" width="205%" height="220%" color-interpolation-filters="sRGB">
+      <feDropShadow dx=".2" dy="2" stdDeviation="1.5" flood-color="#442693" flood-opacity=".26"/>
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#643ce0" flood-opacity=".27"/>
+    </filter>
+    <filter id="tick" x="-60%" y="-60%" width="240%" height="250%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="2" stdDeviation="1.6" flood-color="#321678" flood-opacity=".46"/>
+    </filter>
+    <path id="bubble" d="M63 21C36 21 19 38 19 60C19 72 24 82 34 90L30 104Q29 110 35 108L55 99C86 102 107 85 107 60C107 37 89 21 63 21Z"/>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="31" fill="url(#porcelain)" stroke="#dedbea" stroke-width="2"/>
+  <rect x="3.5" y="3.5" width="121" height="121" rx="30" fill="none" stroke="#fff" stroke-width="2"/>
+  <g transform="rotate(-7 64 64)">
+    <use href="#bubble" fill="#5532c5" transform="translate(0 2)" filter="url(#lift)"/>
+    <use href="#bubble" fill="url(#puff)" stroke="url(#bevel)" stroke-width="1.7"/>
+    <g transform="rotate(7 63 60)">
+      <path d="M63 31v2M63 87v2M32 60h2M92 60h2" stroke="#fff" stroke-opacity=".7" stroke-width="5" stroke-linecap="round"/>
+      <path d="M63 42V60L82 70" fill="none" stroke="#fff" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#tick)"/>
+    </g>
+  </g>
+  <g filter="url(#tick)">
+    <circle cx="96" cy="28" r="14.5" fill="#fffcf6"/>
+    <circle cx="96" cy="28" r="11.4" fill="url(#ping)"/>
+  </g>
+</svg>

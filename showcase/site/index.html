@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        const saved = localStorage.getItem("aidy-scheme");
+        if (saved === "dark" || saved === "light")
+          document.querySelector("[name=color-scheme]").content = saved;
+      } catch {}
+    </script>
+    <title>Aidy 艾迪 · 十分钟后，我再来找你。</title>
+    <meta
+      name="description"
+      content="和 Aidy 约好时间，它会在微信里主动问你进展。在线体验一次跟进，或下载 Windows 桌面版。"
+    />
+    <meta property="og:title" content="Aidy · 十分钟后，我再来找你。" />
+    <meta property="og:description" content="给自己一个小任务，看看 Aidy 怎么在微信里跟进。" />
+    <meta property="og:image" content="share.jpg" />
+    <link rel="icon" type="image/svg+xml" href="aidy.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="site.js"></script>
+  </head>
+  <body id="home">
+    <svg class="symbols" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v17M5 13l7 7 7-7" /></symbol>
+      <symbol id="right" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7" /></symbol>
+      <symbol id="ext" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13" /></symbol>
+      <symbol id="play" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M6 4q0-2 2-1l13 8q1.5 1 0 2L8 21q-2 1-2-1Z" />
+      </symbol>
+      <symbol id="sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+      </symbol>
+      <symbol id="moon" viewBox="0 0 24 24">
+        <path d="M21 14A9.2 9.2 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z" />
+      </symbol>
+      <symbol id="system" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" />
+      </symbol>
+      <symbol id="win" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z" />
+      </symbol>
+      <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="reset-icon" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 .2 5" /></symbol>
+      <symbol id="clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l4 2" />
+      </symbol>
+      <symbol id="calendar" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="18" height="16" rx="3" />
+        <path d="M8 3v4m8-4v4M3 10h18M8 15h3" />
+      </symbol>
+      <symbol id="book" viewBox="0 0 24 24">
+        <rect x="5" y="3" width="15" height="18" rx="2" />
+        <path d="M3 8h4M3 15h4m4-7h5m-5 4h3" />
+      </symbol>
+      <symbol id="chart" viewBox="0 0 24 24"><path d="M4 20V10m6 10V4m6 16v-7m5 7H3" /></symbol>
+      <symbol id="chat-icon" viewBox="0 0 24 24">
+        <path d="M8 18 4 20l1-4a8.3 8.3 0 0 1-2-5.7C3 5.6 7 3 12 3s9 3 9 8-4.4 8-9 8q-2 0-4-1Z" />
+        <path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.5" />
+      </symbol>
+      <symbol id="bell" viewBox="0 0 24 24">
+        <path d="M10 20q2 3 4 0M6 10a6 6 0 0 1 12 0q0 4 2 6v1H4v-1q2-2 2-6ZM12 2v2" />
+      </symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6" /></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6" /></symbol>
+      <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 16v4h16v-4" /></symbol>
+      <symbol id="wechat" viewBox="0 0 32 28">
+        <path
+          stroke="none"
+          fill="currentColor"
+          fill-rule="evenodd"
+          d="M12 1C5.5 1 1 5.3 1 10.4c0 3 1.5 5.3 4.4 7.3L4 21.1l4-2q1.4.5 3.3.5a10.2 10.2 0 0 1 10.8-11C21 4 17 1 12 1ZM6.8 8A1.45 1.45 0 1 0 9.7 8A1.45 1.45 0 1 0 6.8 8Zm7.8 0A1.45 1.45 0 1 0 17.5 8A1.45 1.45 0 1 0 14.6 8ZM22 10c-5.7 0-9.5 3.4-9.5 7.9S16.7 26 22 26q1.8 0 3.4-.5l3.4 1.8-.9-3.2q3.5-2.6 3.5-6.2C31.4 13.4 27.4 10 22 10Zm-4.6 6.4a1.25 1.25 0 1 0 2.5 0 1.25 1.25 0 1 0-2.5 0zm6.4 0a1.25 1.25 0 1 0 2.5 0 1.25 1.25 0 1 0-2.5 0Z"
+        />
+      </symbol>
+    </svg>
+    <header>
+      <a class="brand" href="#home"><img src="aidy.svg" width="36" height="36" alt="" />Aidy</a>
+      <nav aria-label="主导航">
+        <a href="#demo">在线体验</a><a href="#local">陪伴模式</a><a href="#project">项目手记</a
+        ><a href="#faq">常见问题</a>
+      </nav>
+      <div id="theme" role="group" aria-label="配色">
+        <button data-mode="light" title="浅色" aria-label="浅色">
+          <svg><use href="#sun" /></svg>
+        </button>
+        <button data-mode="dark" title="深色" aria-label="深色">
+          <svg><use href="#moon" /></svg>
+        </button>
+        <button data-mode="system" title="跟随系统" aria-label="跟随系统">
+          <svg><use href="#system" /></svg>
+        </button>
+      </div>
+      <a class="btn main mini" href="#start"
+        >获取 Aidy <svg><use href="#download" /></svg
+      ></a>
+    </header>
+    <main>
+      <div class="opening">
+        <section class="hero">
+          <div class="eyebrow"><i></i>Windows 桌面端<span></span>AI 陪伴助手</div>
+          <h1>
+            十分钟后，<wbr /><span
+              >我再来找你<svg viewBox="0 0 400 20" preserveAspectRatio="none" aria-hidden="true">
+                <path
+                  d="M4 16Q130 -6 388 9Q405 11 391 14Q140 6 9 19Q-2 20 4 16"
+                  fill="currentColor"
+                  stroke="none"
+                /></svg
+              >。</span
+            >
+          </h1>
+          <p>和 Aidy 约好时间，它会在微信里问你进展。<br />哪怕只写了一句话，也算开了个好头。</p>
+          <div class="actions">
+            <a id="try" class="btn main" href="#demo"
+              >试一次跟进 <svg><use href="#down" /></svg
+            ></a>
+            <button class="btn outline" id="watch">
+              <i
+                ><svg><use href="#play" /></svg></i
+              >观看短片 <small>01:00</small>
+            </button>
+          </div>
+        </section>
+        <section class="studio wrap" id="demo" aria-label="交互式产品演示">
+          <div class="window">
+            <aside>
+              <div class="brand"><img src="aidy.svg" width="33" height="33" alt="" />Aidy</div>
+              <div id="pages" role="group" aria-label="控制中心">
+                <button aria-pressed="true">
+                  <svg><use href="#calendar" /></svg>今天
+                </button>
+                <button aria-pressed="false">
+                  <svg><use href="#clock" /></svg>时间日志
+                </button>
+                <button aria-pressed="false">
+                  <svg><use href="#book" /></svg>日记
+                </button>
+                <button aria-pressed="false">
+                  <svg><use href="#chart" /></svg>日报
+                </button>
+              </div>
+              <div class="status"><i></i>陪伴中</div>
+            </aside>
+            <div id="workspace">
+              <div class="toolrow">
+                <h2 id="sectionTitle">今天</h2>
+                <span>5 月 18 日 · 周一</span>
+                <button class="tiny" id="add">
+                  <svg><use href="#plus" /></svg>新建提醒
+                </button>
+              </div>
+              <div id="panel"></div>
+            </div>
+            <div id="messenger">
+              <div class="toolrow">
+                <svg class="wechat"><use href="#wechat" /></svg>
+                <h2>微信对话</h2>
+                <span class="flag">模拟</span
+                ><button id="reset" title="恢复示例" aria-label="恢复示例">
+                  <svg><use href="#reset-icon" /></svg>
+                </button>
+              </div>
+              <div id="chat" role="log" aria-label="模拟微信对话"></div>
+              <div id="choices"></div>
+            </div>
+          </div>
+          <div class="demo-foot">
+            <span
+              ><svg><use href="#chat-icon" /></svg> 交互演示 · 仅在本页模拟，不会发送微信</span
+            ><button data-image="desktop.png" aria-label="查看桌面原貌">
+              查看桌面原貌 <svg><use href="#expand" /></svg>
+            </button>
+          </div>
+        </section>
+      </div>
+      <section id="local" class="wrap dusk">
+        <div class="kicker">
+          <svg><use href="#moon" /></svg>陪伴模式
+        </div>
+        <div class="split">
+          <h2>知道什么时候<span>安静。</span></h2>
+          <p>有时你需要一句提醒，有时只想专心做事。<br />试着切换模式，看看同一条提醒会怎样。</p>
+        </div>
+        <div id="night">
+          <div class="moon-scene">
+            <svg viewBox="0 0 520 212" class="sky" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+              <defs>
+                <radialGradient id="halo">
+                  <stop stop-color="#fdaada" stop-opacity=".5" />
+                  <stop offset="1" stop-color="#8e78f5" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="light" x2="0" y2="1">
+                  <stop stop-color="#fffde9" />
+                  <stop offset="1" stop-color="#ffbba6" />
+                </linearGradient>
+              </defs>
+              <circle cx="260" cy="120" r="156" fill="url(#halo)" />
+              <circle cx="260" cy="128" r="71" fill="url(#light)" />
+              <path fill="#8579bb" d="M0 124Q80 100 173 148T371 132T520 112V212H0Z" />
+              <path fill="#5e5898" d="M0 152Q49 120 153 165T325 176Q477 90 520 158V212H0Z" />
+              <path fill="#393861" d="M0 174Q86 118 194 179T399 183Q481 143 520 163V212H0Z" />
+              <path fill="#232439" d="M0 202Q99 172 212 195T418 193L520 168V213H0Z" />
+              <path
+                fill="#25213e"
+                d="M231 198Q213 186 225 159Q215 146 222 123L235 133Q246 130 253 132L265 122Q272 144 263 158Q279 185 261 199Z"
+              />
+              <path
+                fill="none"
+                d="M257 192Q301 206 301 178Q301 161 315 164"
+                stroke="#25213e"
+                stroke-width="10"
+                stroke-linecap="round"
+              />
+              <g fill="#fff6c0">
+                <path
+                  d="M134 39q1 9 9 10-8 1-9 10-1-9-9-10 8-1 9-10M383 71q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9"
+                />
+                <circle cx="330" cy="35" r="2" />
+                <circle cx="165" cy="82" r="2" />
+                <circle cx="420" cy="45" r="1.4" />
+                <circle cx="64" cy="75" r="2" />
+              </g>
+            </svg>
+            <div class="delivery" aria-live="polite">
+              <img src="aidy.svg" alt="" width="44" height="44" />
+              <div>
+                <b id="deliveryName"></b>
+                <p id="deliveryText"></p>
+              </div>
+              <time>22:30</time>
+            </div>
+          </div>
+          <div id="modes" role="group" aria-label="切换陪伴模式">
+            <button>
+              <svg><use href="#bell" /></svg><span><b>按约定跟进</b>到点回来，问你刚才那件事进展如何。</span>
+            </button>
+            <button>
+              <svg><use href="#clock" /></svg
+              ><span><b>设定安静时段</b>例如晚上十点到早上八点，不主动打扰。</span>
+            </button>
+            <button>
+              <svg><use href="#moon" /></svg><span><b>切换到静默</b>你发消息，Aidy 依然会回复。</span>
+            </button>
+          </div>
+        </div>
+      </section>
+      <section id="project" class="wrap editorial">
+        <div class="kicker">
+          <svg><use href="#book" /></svg>项目手记
+        </div>
+        <h2>为什么要多问一句？</h2>
+        <div class="columns">
+          <div class="essay">
+            <p>
+              写作品集时，最难的可能是文档已经打开，却迟迟写不出第一个字。闹钟响了，点一下就能关掉。再过半小时，文档依然空白。
+            </p>
+            <p>
+              所以我把提醒设计成一段可以接着聊的对话。你说「还卡着」，Aidy 就把任务缩小到填一个空。「我做
+              Aidy，是因为____。」填完这一句，就有了开头。
+            </p>
+          </div>
+          <div class="decisions">
+            <details open>
+              <summary>01　把跟进放在微信里</summary>
+              <p>分心时，很难记得再打开一个效率工具。把对话放进常用的微信，桌面端只负责连接、调度和记录。</p>
+            </details>
+            <details>
+              <summary>02　发出提醒，算完成了吗？</summary>
+              <p>
+                不算。任务调度要处理过期、合并和重复投递。回顾时也要分开呈现计划与实际活动，只有用户能确认事情有没有做完。
+              </p>
+            </details>
+            <details>
+              <summary>03　卡住的时候，下一步有多小？</summary>
+              <p>
+                「整理好作品集」可能要花一下午。「挑出一张最能说明功能的截图」只需要几分钟。先约好这一小步，做完再决定下一步。
+              </p>
+            </details>
+          </div>
+        </div>
+        <div class="future">
+          <div>
+            <small>未来设想 · 概念演示</small>
+            <h3>相处久了，提醒也会变吗？</h3>
+            <div id="dates" class="seg" role="group" aria-label="切换相处时间">
+              <button>7 天后</button><button>半个月后</button><button>一个月后</button>
+            </div>
+          </div>
+          <div class="thought">
+            <img src="aidy.svg" alt="Aidy" width="44" height="44" />
+            <p id="thought" aria-live="polite"></p>
+          </div>
+        </div>
+      </section>
+      <section id="start" class="wrap install">
+        <div>
+          <img src="aidy.svg" alt="" width="72" height="72" />
+          <h2>把 Aidy 带到桌面。</h2>
+          <p>Windows 10 / 11 · 64 位 <span class="release-version">v0.1.1-beta.1 测试版</span></p>
+          <a class="btn main" id="installer" href="Aidy-Setup-v0.1.1-beta.1.exe" download
+            ><svg aria-hidden="true"><use href="#win" /></svg>下载 Windows 版 <svg aria-hidden="true"><use href="#download" /></svg
+          ></a>
+          <div class="release-meta">
+            <span>EXE · 127 MB</span>
+            <a href="Aidy-v0.1.1-beta.1-source.zip" download>对应源码</a>
+            <a href="LICENSE.txt" target="_blank" rel="noopener">开源许可</a>
+          </div>
+        </div>
+        <ol>
+          <li>
+            <b>安装 Aidy</b>
+            <p>下载后双击安装包，按提示完成安装。测试版尚未签名，Windows 可能显示「未知发布者」。</p>
+          </li>
+          <li>
+            <b>连接模型与微信</b>
+            <p>登录 WorkBuddy，在 Aidy 控制中心验证连接，再用手机微信扫码。</p>
+          </li>
+          <li>
+            <b>约好第一件小事</b>
+            <p>启动 Aidy，试着发一句「十分钟后问我写完开头没」。</p>
+          </li>
+        </ol>
+      </section>
+      <section id="faq" class="wrap editorial">
+        <h2>再问几句。</h2>
+        <div>
+          <details>
+            <summary>电脑关机了，Aidy 还能主动找我吗？</summary>
+            <p>
+              当前由 Windows
+              桌面端负责调度。主动联系需要电脑保持唤醒，服务运行并连接微信和模型。关机或休眠会影响定时跟进。
+            </p>
+          </details>
+          <details>
+            <summary>日记和报表会自动生成吗？</summary>
+            <p>
+              开启「每日报表」后，默认次日 00:30
+              起整理前一天，缺少日记时按记录补写，已有日记会保留。没有可用记录的日期会跳过。电脑错过时间会检查最近七天。你可以在「日记与报表」中查看，或点击「生成今日日报」预览。日报不会自动发到微信。
+            </p>
+          </details>
+          <details>
+            <summary>哪些内容保存在本机？</summary>
+            <p>
+              日记和日报文件保存在电脑中。日报的互动统计只记录时间点。真实使用时，微信消息与相关上下文需要交由你连接的服务处理。这个网页的试玩数据仅在当前页面中使用。
+            </p>
+          </details>
+          <details>
+            <summary>网页和下载的版本有什么区别？</summary>
+            <p>
+              这里把桌面和微信并排展示，便于体验。时间日志、日程联动采用示例交互，指尖时光需要单独接入。长期习惯学习是未来设想。测试版的界面和功能以实际安装的版本为准。
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a href="#home" class="brand"><img src="aidy.svg" alt="" width="31" height="31" />Aidy</a
+      ><span>十分钟后，我再来找你。</span
+      ><a href="#home">回到顶部 ↑</a>
+    </footer>
+    <dialog id="newTask" aria-labelledby="newTitle">
+      <form id="taskForm">
+        <h2 id="newTitle">想让 Aidy 跟进什么？</h2>
+        <label for="task">先写一件小事</label
+        ><input
+          id="task"
+          autocomplete="off"
+          required
+          autofocus
+          maxlength="24"
+          placeholder="例如，读完论文摘要"
+          pattern=".*\S.*"
+        />
+        <label for="delay">多久后问你？</label
+        ><select id="delay">
+          <option value="5">5 分钟</option>
+          <option value="10" selected>10 分钟</option>
+          <option value="25">25 分钟</option>
+        </select>
+        <p>演示会快进时间，仅在此页面显示。</p>
+        <div class="actions">
+          <button type="button" class="cancel btn outline">取消</button
+          ><button class="btn main" type="submit">安排提醒</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="film" aria-label="宣传片《十分钟后，我再来找你》" closedby="any">
+      <button class="close" aria-label="关闭短片" autofocus>×</button>
+      <video
+        controls
+        playsinline
+        preload="none"
+        width="1920"
+        height="1080"
+        poster="poster.jpg"
+        aria-label="一分钟情境演示，配乐无旁白，台词在画面中显示"
+      ></video>
+      <div class="film-info"><a href="Aidy.mp4" download>下载短片 ↓</a><a href="story.txt">文字版 ↗</a></div>
+    </dialog>
+    <dialog id="zoom" aria-label="查看示例大图" closedby="any">
+      <button class="close" aria-label="关闭大图" autofocus>×</button><img alt="" />
+    </dialog>
+  </body>
+</html>

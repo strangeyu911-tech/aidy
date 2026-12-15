@@ -1,0 +1,7 @@
+# Local comparisons, intermediate renders and generated release downloads.
+/previous/
+/site/Aidy-Setup-*.exe
+/site/Aidy-*-source.zip
+/Aidy-site.zip
+/tmp*/
+__pycache__/
